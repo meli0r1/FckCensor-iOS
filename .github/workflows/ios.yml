@@ -1,0 +1,38 @@
+name: iOS build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test and build iPhone app
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test and build unsigned IPA
+        run: bash build_ipa.sh
+      - name: Save IPA and build logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FckCensor-iPhone
+          path: |
+            dist/FckCensor-unsigned.ipa
+            dist/core-tests.log
+            dist/build-iphone.log
+          if-no-files-found: warn
+          retention-days: 14
