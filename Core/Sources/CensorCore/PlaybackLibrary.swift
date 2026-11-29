@@ -13,6 +13,10 @@ struct YandexTrack: Identifiable, Codable, Sendable {
 
 enum PlaybackEntry: Codable, Sendable {
     case replacement(CensorTrack), yandex(YandexTrack), downloaded(OfflineRecord)
+    func resolvedVersion(preference: TrackVersion) -> TrackVersion {
+        if case .replacement = self { return .replacement }
+        return preference
+    }
     var track: YandexTrack {
         switch self {
         case .yandex(let track): return track

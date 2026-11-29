@@ -2,6 +2,16 @@ import XCTest
 @testable import CensorCore
 
 final class PlaybackLibraryTests: XCTestCase {
+    func testCatalogSelectionKeepsDirectSourceEvenWithSavedOriginalPreference() {
+        let track = CensorTrack(id: "123", title: "Юморист", artist: "FACE", cover: nil,
+            audio: URL(string: "https://audio.example/123.mp3")!, durationMs: nil)
+        let catalog = PlaybackEntry.replacement(track)
+        XCTAssertEqual(catalog.resolvedVersion(preference: .original), .replacement)
+        XCTAssertEqual(catalog.resolvedVersion(preference: .automatic), .replacement)
+        let remote = PlaybackEntry.yandex(catalog.track)
+        XCTAssertEqual(remote.resolvedVersion(preference: .original), .original)
+        XCTAssertEqual(remote.resolvedVersion(preference: .automatic), .automatic)
+    }
     private func entry(_ id: String) -> PlaybackEntry { .yandex(YandexTrack(id: id, title: id, artist: "Artist", cover: nil)) }
     func testDuplicateSongsHaveSeparateQueueIdentityAndRestoreAtExactOccurrence() throws {
         var order = PlaybackOrder()

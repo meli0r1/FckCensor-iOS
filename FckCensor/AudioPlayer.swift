@@ -168,6 +168,10 @@ final class AudioPlayer: ObservableObject {
         case .downloaded(let record): return record.replacement ? record.metadata : library?.replacement(for: record.track)
         }
     }
+    private func version(for entry: Entry) -> TrackVersion {
+        // A result explicitly selected from the replacement catalog keeps that source.
+        entry.entry.resolvedVersion(preference: library?.version(for: entry.track.id) ?? .automatic)
+    }
     private func prepare(_ entry: Entry) async throws -> Prepared {
         let track: CensorTrack
         let source: AudioSource
@@ -175,7 +179,7 @@ final class AudioPlayer: ObservableObject {
         let quality = preferences?.effectiveStreaming ?? .high
         var requestedQuality: ResolvedAudioQuality?
         let original = entry.track
-        let version = library?.version(for: original.id) ?? .automatic
+        let version = self.version(for: entry)
         let replacement = replacement(for: entry)
         if case .downloaded(let record) = entry.entry {
             guard let saved = offline?.preparedRecord(record.id) else { throw PlaybackFailure(detail: "Загрузка удалена. Сохрани трек заново или включи его из коллекции.") }
@@ -403,7 +407,7 @@ final class AudioPlayer: ObservableObject {
         if let quality = prepared.requestedQuality, quality != (preferences?.effectiveStreaming ?? .high) { return false }
         if case .downloaded(let record) = prepared.entry.entry { return offline?.preparedRecord(record.id)?.track.audio == prepared.track.audio }
         let original = prepared.entry.track
-        let version = library?.version(for: original.id) ?? .automatic
+        let version = self.version(for: prepared.entry)
         let replacement = version == .original ? nil : replacement(for: prepared.entry)
         if prepared.track.audio.isFileURL {
             return offline?.prepared(original, version: version, replacement: replacement)?.track.audio == prepared.track.audio
@@ -717,7 +721,7 @@ final class AudioPlayer: ObservableObject {
         restoring = false
         radioStation = saved.station; waveTitle = saved.station?.title; radioBatches = saved.batches
         let original = entry.track
-        let version = library.version(for: original.id)
+        let version = self.version(for: entry)
         let replacement = version == .original ? nil : replacement(for: entry)
         let local: (track: CensorTrack, source: AudioSource, replaced: Bool)?
         if case .downloaded(let record) = entry.entry { local = offline.preparedRecord(record.id) }
@@ -783,7 +787,7 @@ final class AudioPlayer: ObservableObject {
                 artistID: display.artistID, albumID: display.albumID, durationMs: record.metadata.durationMs)
         }
         let original = item.track
-        let version = library?.version(for: original.id) ?? .automatic
+        let version = self.version(for: item)
         let replacement = replacement(for: item)
         if let saved = offline?.prepared(original, version: version, replacement: replacement) {
             let media = saved.track
@@ -836,7 +840,11 @@ final class AudioPlayer: ObservableObject {
     }
     func reloadVersion() {
         guard var entry = currentEntry else { clearNext(); return }
-        if case .downloaded = entry.entry { entry = QueueItem(id: entry.id, entry: .yandex(entry.track)); order.replace(entry) }
+        switch entry.entry {
+        case .downloaded, .replacement:
+            entry = QueueItem(id: entry.id, entry: .yandex(entry.track)); order.replace(entry)
+        case .yandex: break
+        }
         let time = position
         load(entry, resumeAt: time)
     }

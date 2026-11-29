@@ -1,6 +1,10 @@
 import SwiftUI
 
-struct ArtistReference: Identifiable { let id: String; let name: String }
+struct ArtistReference: Identifiable {
+    let id: String
+    let name: String
+    var remoteID: String? { !id.isEmpty && id.utf8.allSatisfy({ (48...57).contains($0) }) ? id : nil }
+}
 struct MusicAlbum: Identifiable, Sendable {
     let id: String
     let title: String
@@ -19,8 +23,14 @@ struct ArtistDetails: Sendable { let name: String; let cover: URL?; let tracks: 
 
 @MainActor
 enum ArtistAPI {
-    static func reference(track: String, knownID: String?, name: String) async throws -> ArtistReference {
-        if let knownID = knownID { return ArtistReference(id: knownID, name: name) }
+    static func reference(track: String, knownID: String?, name: String, catalog: [CensorTrack] = []) async throws -> ArtistReference {
+        if let knownID = knownID, !knownID.isEmpty { return ArtistReference(id: knownID, name: name) }
+        // Restored songs may have no corresponding track or artist on Yandex anymore.
+        // Resolve a known catalog artist locally before making a request for a removed song.
+        let firstName = name.components(separatedBy: ", ").first ?? name
+        if let local = CatalogSearch.artists(query: firstName, catalog: catalog).first(where: {
+            CatalogSearch.normalized($0.name) == CatalogSearch.normalized(firstName)
+        }) { return ArtistReference(id: local.id, name: local.name) }
         let data = try await MusicAPI.data("tracks", query: [URLQueryItem(name: "track-ids", value: track)])
         guard let tracks = try MusicAPI.result(data) as? [[String: Any]], let object = tracks.first,
               let artist = (object["artists"] as? [[String: Any]])?.first,
@@ -61,6 +71,7 @@ struct ArtistButton: View {
     let trackID: String
     let artistID: String?
     let name: String
+    @EnvironmentObject var library: LibraryModel
     @State private var reference: ArtistReference?
     @State private var busy = false
     @State private var error: String?
@@ -69,7 +80,7 @@ struct ArtistButton: View {
             busy = true
             Task {
                 defer { busy = false }
-                do { reference = try await ArtistAPI.reference(track: trackID, knownID: artistID, name: name) }
+                do { reference = try await ArtistAPI.reference(track: trackID, knownID: artistID, name: name, catalog: library.catalog) }
                 catch { self.error = error.localizedDescription }
             }
         } label: { HStack(spacing: 6) { Text(name); if busy { ProgressView() } else { Image(systemName: "chevron.right").font(.caption) } } }
@@ -90,44 +101,98 @@ struct ArtistScreen: View {
     @State private var page = 0
     @State private var more = true
     @State private var busy = false
+    @State private var loadingArtist = false
     @State private var error: String?
+    @State private var localTracks: [CensorTrack] = []
+    @State private var localAlbums: [MusicAlbum] = []
+    @State private var requestID = UUID()
+    private var visibleAlbums: [MusicAlbum] {
+        let existing = Set(albums.map(\.id))
+        return (albums + localAlbums.filter { !existing.contains($0.id) }).sorted {
+            if ($0.year ?? 0) != ($1.year ?? 0) { return ($0.year ?? 0) > ($1.year ?? 0) }
+            if $0.title != $1.title { return $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            return $0.id < $1.id
+        }
+    }
+    private var popularTracks: [YandexTrack] {
+        let localIDs = Set(localTracks.map(\.id))
+        return (details?.tracks ?? []).filter { !localIDs.contains($0.id) }
+    }
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
-                if let details = details {
-                    HStack { Spacer(); Artwork(url: details.cover, size: 230); Spacer() }
-                    Text(details.name).font(.largeTitle.bold())
-                    SeedWaveButton(kind: .artist, id: reference.id, name: details.name).buttonStyle(.borderedProminent)
-                    if !details.tracks.isEmpty {
-                        Text("Популярные треки").font(.title2.bold())
-                        ForEach(details.tracks) { track in MusicTrackButton(track: track, queue: details.tracks) }
-                    }
+                HStack { Spacer(); Artwork(url: details?.cover ?? localTracks.first(where: { $0.cover != nil })?.cover, size: 230); Spacer() }
+                Text(details?.name ?? reference.name).font(.largeTitle.bold())
+                if let details = details, let remoteID = reference.remoteID {
+                    SeedWaveButton(kind: .artist, id: remoteID, name: details.name).buttonStyle(.borderedProminent)
                 }
-                Text("Альбомы и синглы").font(.title2.bold())
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 20) {
-                    ForEach(albums) { album in
-                        NavigationLink { AlbumScreen(initial: album) } label: { AlbumTile(album: album) }.buttonStyle(.plain)
+                if !localTracks.isEmpty {
+                    HStack {
+                        Text("Из базы замен").font(.title2.bold())
+                        Spacer()
+                        Button { if let first = localTracks.first { AppFeedback.tap(); player.play(first, in: localTracks) } } label: { Image(systemName: "play.circle.fill").font(.title) }.accessibilityLabel("Слушать песни из базы замен")
                     }
+                    ForEach(localTracks) { track in CatalogTrackButton(track: track, queue: localTracks) }
                 }
-                if busy { ProgressView().frame(maxWidth: .infinity) }
-                if more && !busy { Button(albums.isEmpty ? "Загрузить альбомы" : "Ещё альбомы") { Task { await loadAlbums() } } }
+                if !popularTracks.isEmpty {
+                    Text("Популярные треки").font(.title2.bold())
+                    ForEach(popularTracks) { track in MusicTrackButton(track: track, queue: details?.tracks ?? popularTracks) }
+                }
+                if !visibleAlbums.isEmpty || more && details != nil {
+                    Text("Альбомы и синглы").font(.title2.bold())
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 20) {
+                        ForEach(visibleAlbums) { album in
+                            NavigationLink { AlbumScreen(initial: album) } label: { AlbumTile(album: album) }.buttonStyle(.plain)
+                        }
+                    }
+                    if more && !busy { Button(albums.isEmpty ? "Загрузить альбомы" : "Ещё альбомы") { Task { await loadAlbums() } } }
+                }
+                if busy || loadingArtist { ProgressView().frame(maxWidth: .infinity) }
+                if localTracks.isEmpty && details == nil && !loadingArtist { Text("В базе пока нет песен этого исполнителя.").foregroundStyle(.secondary) }
                 if let error = error { Text(error).font(.footnote).foregroundStyle(.secondary) }
             }.padding(20)
         }.navigationTitle(reference.name).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }
-            .task {
-                do { details = try await ArtistAPI.details(reference.id) } catch { self.error = error.localizedDescription }
-                await loadAlbums()
+            .onChange(of: library.updated) { _ in reloadLocalCatalog() }
+            .task(id: "\(reference.id):\(library.accountID ?? "")") {
+                let run = UUID(); requestID = run
+                reloadLocalCatalog()
+                details = nil; albums = []; page = 0; more = false; busy = false; error = nil
+                guard let remoteID = reference.remoteID, library.connected else { return }
+                loadingArtist = true; defer { if requestID == run { loadingArtist = false } }
+                do {
+                    let found = try await ArtistAPI.details(remoteID)
+                    try Task.checkCancellation(); guard requestID == run else { return }; details = found; more = true
+                    await loadAlbums()
+                } catch {
+                    if !Task.isCancelled, requestID == run {
+                        self.error = localTracks.isEmpty ? "Сейчас не удалось загрузить страницу исполнителя из Яндекс Музыки." : "Страница Яндекс Музыки недоступна. Песни из базы замен можно слушать здесь."
+                    }
+                }
             }
     }
     private func loadAlbums() async {
-        guard !busy else { return }; busy = true; defer { busy = false }
+        guard let remoteID = reference.remoteID, library.connected, !busy else { return }
+        let run = requestID, account = library.accountID
+        busy = true; defer { if requestID == run { busy = false } }
         do {
-            let result = try await ArtistAPI.albums(reference.id, page: page)
+            let result = try await ArtistAPI.albums(remoteID, page: page)
+            try Task.checkCancellation()
+            guard requestID == run, library.accountID == account else { return }
             let existing = Set(albums.map(\.id))
             albums += result.albums.filter { !existing.contains($0.id) }
             more = result.more; page += 1
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            if !Task.isCancelled, requestID == run, library.accountID == account { more = false; self.error = "Сейчас не удалось загрузить альбомы из Яндекс Музыки." }
+        }
+    }
+    private func reloadLocalCatalog() {
+        localTracks = CatalogSearch.tracks(forArtistID: reference.id, name: reference.name, catalog: library.catalog)
+        localAlbums = Dictionary(grouping: localTracks.filter { $0.albumID != nil }, by: { $0.albumID! }).compactMap { id, tracks in
+            guard let first = tracks.first else { return nil }
+            return MusicAlbum(id: id, title: tracks.compactMap(\.albumTitle).first ?? "Альбом", artist: reference.name,
+                artistID: first.artistID, cover: first.cover, year: tracks.compactMap(\.albumYear).first)
+        }
     }
 }
 
@@ -153,26 +218,106 @@ struct AlbumScreen: View {
     @State private var busy = true
     @State private var error: String?
     private var album: MusicAlbum { loaded ?? initial }
+    @State private var localTracks: [CensorTrack] = []
+    private var visibleTracks: [YandexTrack] {
+        let localIDs = Set(localTracks.map(\.id))
+        return tracks.filter { !localIDs.contains($0.id) }
+    }
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 HStack { Spacer(); Artwork(url: album.cover, size: 250); Spacer() }
                 Text(album.title).font(.title.bold())
-                if let id = album.artistID { ArtistButton(trackID: tracks.first?.id ?? "", artistID: id, name: album.artist).foregroundStyle(.secondary) }
+                if !album.artist.isEmpty { ArtistButton(trackID: tracks.first?.id ?? localTracks.first?.id ?? "", artistID: album.artistID, name: album.artist).foregroundStyle(.secondary) }
                 if let year = album.year { Text(String(year)).font(.subheadline).foregroundStyle(.secondary) }
                 if let first = tracks.first {
                     Button { player.playLiked(first, tracks: tracks, library: library) } label: { Label("Слушать альбом", systemImage: "play.fill").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.large)
+                } else if let first = localTracks.first {
+                    Button { player.play(first, in: localTracks) } label: { Label("Слушать альбом", systemImage: "play.fill").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.large)
                 }
                 if busy { ProgressView().frame(maxWidth: .infinity) }
-                ForEach(tracks) { track in MusicTrackButton(track: track, queue: tracks) }
+                if !localTracks.isEmpty {
+                    Text("Из базы замен").font(.title2.bold())
+                    ForEach(localTracks) { track in CatalogTrackButton(track: track, queue: localTracks) }
+                }
+                ForEach(visibleTracks) { track in MusicTrackButton(track: track, queue: tracks) }
                 if let error = error { Text(error).font(.footnote).foregroundStyle(.secondary) }
             }.padding(20)
         }.navigationTitle("Альбом").navigationBarTitleDisplayMode(.inline)
-            .task {
+            .onChange(of: library.updated) { _ in reloadLocalTracks() }
+            .task(id: "\(initial.id):\(library.accountID ?? "")") {
+                reloadLocalTracks()
+                busy = true; tracks = []; loaded = nil; error = nil
                 defer { busy = false }
-                do { let result = try await ArtistAPI.album(initial.id); loaded = result.album; tracks = result.tracks }
-                catch { self.error = error.localizedDescription }
+                guard library.connected else { return }
+                do {
+                    let result = try await ArtistAPI.album(initial.id)
+                    try Task.checkCancellation(); loaded = result.album; tracks = result.tracks
+                } catch {
+                    if !Task.isCancelled {
+                        self.error = localTracks.isEmpty ? "Сейчас не удалось загрузить альбом из Яндекс Музыки." : "Альбом Яндекс Музыки недоступен. Песни из базы замен можно слушать здесь."
+                    }
+                }
             }
+    }
+    private func reloadLocalTracks() {
+        localTracks = library.catalog.filter { $0.albumID == initial.id }.sorted {
+            if ($0.albumPosition ?? Int.max) != ($1.albumPosition ?? Int.max) { return ($0.albumPosition ?? Int.max) < ($1.albumPosition ?? Int.max) }
+            return $0.id < $1.id
+        }
+    }
+}
+
+@MainActor
+struct CatalogTrackButton: View {
+    let track: CensorTrack
+    let queue: [CensorTrack]
+    var onSelect: () -> Void = {}
+    @EnvironmentObject var library: LibraryModel
+    @EnvironmentObject var player: AudioPlayer
+    @EnvironmentObject var offline: OfflineModel
+    @State private var artist: ArtistReference?
+    @State private var album: MusicAlbum?
+    @State private var proposal: ReplacementProposal?
+    private var original: YandexTrack { PlaybackEntry.replacement(track).track }
+    private var firstArtist: ArtistReference {
+        let name = track.artist.components(separatedBy: ", ").first ?? track.artist
+        return ArtistReference(id: track.artistID ?? "local:" + CatalogSearch.normalized(name), name: name)
+    }
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                onSelect(); AppFeedback.tap(); player.play(track, in: queue)
+            } label: {
+                HStack(spacing: 13) {
+                    Artwork(url: track.cover, size: 54)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(2).foregroundStyle(player.current?.id == track.id ? .red : .white)
+                        Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Label("Из базы замен", systemImage: "sparkles").font(.caption2).foregroundStyle(.red)
+                    }
+                    Spacer(minLength: 0)
+                }.padding(.vertical, 4).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            Menu {
+                Button("Перейти к исполнителю") { artist = firstArtist }
+                if let id = track.albumID {
+                    Button("Перейти к альбому") { album = MusicAlbum(id: id, title: track.albumTitle ?? "Альбом", artist: track.artist, artistID: track.artistID, cover: track.cover, year: track.albumYear) }
+                }
+                Button("Играть следующим") { enqueue(next: true) }
+                Button("В конец очереди") { enqueue(next: false) }
+                Button("Скачать версию из базы") {
+                    library.setVersion(.replacement, for: track.id); offline.enqueue([original])
+                }.disabled(!library.connected)
+                Button("Предложить другую версию") { proposal = ReplacementProposal(id: track.id, title: track.title, artist: track.artist, replacementURL: track.audio) }
+            } label: { Image(systemName: "ellipsis").foregroundStyle(.secondary).padding(10).contentShape(Rectangle()) }
+        }.sheet(item: $artist) { reference in NavigationStack { ArtistScreen(reference: reference) } }
+            .sheet(item: $album) { album in NavigationStack { AlbumScreen(initial: album) } }
+            .sheet(item: $proposal) { proposal in ReplacementReportView(proposal: proposal) }
+    }
+    private func enqueue(next: Bool) {
+        library.setVersion(.replacement, for: track.id)
+        player.enqueue(original, next: next, library: library)
     }
 }
 
@@ -222,7 +367,7 @@ struct MusicTrackButton: View {
                 Button("Предложить замену") { proposal = ReplacementProposal(id: track.id, title: track.title, artist: track.artist, replacementURL: replacement?.audio) }
             Button("Перейти к исполнителю") {
                 Task {
-                    do { artist = try await ArtistAPI.reference(track: track.id, knownID: track.artistID ?? replacement?.artistID, name: track.artist) }
+                    do { artist = try await ArtistAPI.reference(track: track.id, knownID: track.artistID ?? replacement?.artistID, name: replacement?.artist ?? track.artist, catalog: library.catalog) }
                     catch { library.message = error.localizedDescription }
                 }
             }

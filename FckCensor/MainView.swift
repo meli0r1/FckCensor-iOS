@@ -25,6 +25,15 @@ struct MainView: View {
     @State private var artists: [MusicArtist] = []
     @State private var searching = false
     @State private var searchError: String?
+    @State private var catalogResults: [CensorTrack] = []
+    @State private var catalogArtists: [MusicArtist] = []
+    private var catalogOnlyResults: [CensorTrack] {
+        let remoteIDs = Set(results.map(\.id))
+        return catalogResults.filter { !remoteIDs.contains($0.id) }
+    }
+    private var combinedArtists: [MusicArtist] {
+        CatalogSearch.mergedArtists(remote: artists, local: catalogArtists, query: query)
+    }
     private let timer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -59,6 +68,7 @@ struct MainView: View {
         .onChange(of: library.connected) { connected in if connected { Task { await wave.loadStations() } } }
         .onChange(of: library.accountID) { _ in query = ""; results = []; artists = []; searchError = nil; offline.bind(library, preferences: preferences); player.bind(library: library, offline: offline, preferences: preferences) }
         .onChange(of: preferences.effectiveStreaming) { _ in player.qualityChanged() }
+        .onChange(of: library.updated) { _ in updateCatalogSearch() }
     }
 
     private var navigation: some View {
@@ -234,33 +244,41 @@ struct MainView: View {
                         }
                     }
                 }
-                Text("Ищи музыку в каталоге Яндекса. Если есть замена без цензуры, плеер выберет её сам.").foregroundStyle(.secondary)
+                Text("Ищи музыку в Яндексе и базе замен. Здесь находятся и песни, удалённые из каталога Яндекса.").foregroundStyle(.secondary)
             }
-            if searching { SearchPlaceholders() }
+            if searching {
+                if catalogResults.isEmpty && combinedArtists.isEmpty { SearchPlaceholders() }
+                else { ProgressView("Дополняем результатами Яндекса…").font(.footnote) }
+            }
             if let searchError = searchError {
                 VStack(alignment: .leading, spacing: 12) {
                     Label(searchError, systemImage: "wifi.exclamationmark").font(.subheadline).foregroundStyle(.secondary)
                     Button("Повторить поиск") { searchAttempt = UUID() }.buttonStyle(.bordered)
                 }
             }
-            if !artists.isEmpty { sectionTitle("Исполнители") }
-            ForEach(artists) { artist in
+            if !combinedArtists.isEmpty { sectionTitle("Исполнители") }
+            ForEach(combinedArtists) { artist in
                 NavigationLink { ArtistScreen(reference: ArtistReference(id: artist.id, name: artist.name)) } label: {
                     HStack(spacing: 14) {
                         Artwork(url: artist.cover, size: 64).clipShape(Circle())
                         VStack(alignment: .leading, spacing: 5) {
                             Text(artist.name).font(.headline).foregroundStyle(.white)
-                            Text("Исполнитель").font(.caption).foregroundStyle(.secondary)
+                            Text(artists.contains(where: { $0.id == artist.id }) ? "Исполнитель" : "Исполнитель · база замен").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                     }.padding(.vertical, 4).contentShape(Rectangle())
                 }.buttonStyle(.plain).simultaneousGesture(TapGesture().onEnded { library.rememberSearch(query); searchFocused = false })
             }
+            if !catalogOnlyResults.isEmpty { sectionTitle("Из базы замен") }
+            ForEach(catalogOnlyResults) { track in
+                CatalogTrackButton(track: track, queue: catalogOnlyResults, onSelect: { library.rememberSearch(query); searchFocused = false })
+            }
             if !results.isEmpty { sectionTitle("Треки") }
             ForEach(results) { track in MusicTrackButton(track: track, queue: results, onSelect: { library.rememberSearch(query); searchFocused = false }) }
-            if library.connected && query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 && !searching && results.isEmpty && artists.isEmpty && searchError == nil { Text("По этому запросу ничего не найдено.").foregroundStyle(.secondary) }
+            if query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 && !searching && results.isEmpty && catalogResults.isEmpty && combinedArtists.isEmpty && searchError == nil { Text("По этому запросу ничего не найдено.").foregroundStyle(.secondary) }
         }.task(id: "\(library.accountID ?? ""):\(query):\(searchAttempt)") {
             results = []; artists = []; searchError = nil
+            updateCatalogSearch()
             guard library.connected, query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 else { searching = false; return }
             searching = true
             do {
@@ -272,10 +290,18 @@ struct MainView: View {
                     if let network = error as? URLError, [.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .timedOut, .networkConnectionLost].contains(network.code) {
                         searchError = "Не удалось связаться с Яндекс Музыкой. Проверь сеть и повтори поиск."
                     } else { searchError = error.localizedDescription }
+                    if !catalogResults.isEmpty || !combinedArtists.isEmpty {
+                        searchError = "Яндекс не ответил. Результаты из базы замен доступны.\n\n" + (searchError ?? "")
+                    }
                     searching = false
                 }
             }
         }
+    }
+    private func updateCatalogSearch() {
+        guard query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 else { catalogResults = []; catalogArtists = []; return }
+        catalogResults = CatalogSearch.tracks(query: query, catalog: library.catalog)
+        catalogArtists = CatalogSearch.artists(query: query, catalog: library.catalog)
     }
     private var connectCard: some View {
         VStack(alignment: .leading, spacing: 12) {

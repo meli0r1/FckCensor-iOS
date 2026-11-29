@@ -10,6 +10,9 @@ struct CensorTrack: Identifiable, Codable, Equatable, Sendable {
     var artistID: String? = nil
     var albumID: String? = nil
     var lyricsURL: URL? = nil
+    var albumTitle: String? = nil
+    var albumYear: Int? = nil
+    var albumPosition: Int? = nil
 
     var searchText: String { "\(id) \(title) \(artist)" }
 }
@@ -47,12 +50,16 @@ enum CatalogParser {
         }
         // Restored tracks can inherit their album artwork.
         for (albumID, album) in albums.sorted(by: { $0.key < $1.key }) {
+            var position = 0
             for volume in album["volumes"] as? [[Any]] ?? [] {
                 for item in volume {
+                    defer { position += 1 }
                     guard let id = identifier((item as? Object)?["id"] ?? item) else { continue }
                     var track = metadata[id] ?? [:]
                     if track["coverUri"] == nil { track["coverUri"] = album["coverUri"] }
                     if track["albumId"] == nil { track["albumId"] = albumID }
+                    if track["artists"] == nil { track["artists"] = album["artists"] }
+                    if identifier(track["albumId"]) == albumID && track["__localAlbumPosition"] == nil { track["__localAlbumPosition"] = position }
                     metadata[id] = track
                 }
             }
@@ -73,6 +80,8 @@ enum CatalogParser {
                 if let versioned = components.url { url = versioned }
             }
             let meta = metadata[id] ?? [:]
+            let albumID = identifier(meta["albumId"])
+            let album = albumID.flatMap { albums[$0] } ?? [:]
             let artists = meta["artists"] as? [Object] ?? []
             let artist = artists.compactMap { $0["name"] as? String }.joined(separator: ", ")
             var title = meta["title"] as? String ?? "Трек \(id)"
@@ -81,8 +90,10 @@ enum CatalogParser {
             result[id] = CensorTrack(id: id, title: title, artist: artist.isEmpty ? "Исполнитель не указан" : artist,
                 cover: secureURL((meta["coverUri"] as? String ?? "").replacingOccurrences(of: "%%", with: "400x400")),
                 audio: url, durationMs: details["durationMs"] as? Double ?? meta["durationMs"] as? Double,
-                artistID: identifier(artists.first?["id"]), albumID: identifier(meta["albumId"]),
-                lyricsURL: lyrics.flatMap(secureURL))
+                artistID: identifier(artists.first?["id"]), albumID: albumID,
+                lyricsURL: lyrics.flatMap(secureURL), albumTitle: album["title"] as? String,
+                albumYear: album["year"] as? Int ?? (album["releaseDate"] as? String).flatMap { Int($0.prefix(4)) },
+                albumPosition: meta["__localAlbumPosition"] as? Int)
         }
         for storage in storages {
             let template = storage["urlTemplate"] as? String
