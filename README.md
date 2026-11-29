@@ -15,7 +15,7 @@
 
 Это самостоятельная iPhone-версия проекта [F_ckCensor](https://github.com/S4YN3X/F_ckCensor). Текущая версия исходников — **0.5.1**. История изменений и подробности реализации доступны в [CHANGELOG.md](CHANGELOG.md).
 
-[**Скачать IPA 0.5.0**](https://github.com/meli0r1/FckCensor-iOS/releases/download/v0.5.0/FckCensor-unsigned.ipa) · [Описание релиза](https://github.com/meli0r1/FckCensor-iOS/releases/tag/v0.5.0)
+[**Скачать IPA 0.5.1**](https://github.com/meli0r1/FckCensor-iOS/releases/download/v0.5.1/FckCensor-unsigned.ipa) · [Описание релиза](https://github.com/meli0r1/FckCensor-iOS/releases/tag/v0.5.1)
 
 ## Что умеет плеер
 
@@ -40,8 +40,8 @@
 
 ### Скачать готовый IPA
 
-1. Открой [релиз 0.5.0](https://github.com/meli0r1/FckCensor-iOS/releases/tag/v0.5.0).
-2. В разделе **Assets** скачай **FckCensor-unsigned.ipa**. Можно воспользоваться [прямой ссылкой](https://github.com/meli0r1/FckCensor-iOS/releases/download/v0.5.0/FckCensor-unsigned.ipa); вход в GitHub не требуется.
+1. Открой [релиз 0.5.1](https://github.com/meli0r1/FckCensor-iOS/releases/tag/v0.5.1).
+2. В разделе **Assets** скачай **FckCensor-unsigned.ipa**. Можно воспользоваться [прямой ссылкой](https://github.com/meli0r1/FckCensor-iOS/releases/download/v0.5.1/FckCensor-unsigned.ipa); вход в GitHub не требуется.
 3. Подпиши и установи IPA через [Sideloadly](https://sideloadly.io/) со своим Apple ID.
 
 Свежую сборку из исходников также можно получить в [Actions → iOS build](https://github.com/meli0r1/FckCensor-iOS/actions/workflows/ios.yml). Владелец репозитория может запустить её вручную кнопкой **Run workflow**. В успешном запуске открой **Artifacts → FckCensor-iPhone**: в архиве находятся IPA и журналы сборки. Для скачивания артефакта нужен вход в GitHub.
