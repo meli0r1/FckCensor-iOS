@@ -1,6 +1,8 @@
 # Установка F_ckCensor на iPhone
 
-Получить неподписанный IPA можно из успешной сборки GitHub Actions или собрать самостоятельно на Mac с Xcode. Затем Sideloadly подпишет приложение твоим Apple ID и установит его на телефон.
+Готовый неподписанный IPA доступен в [релизе 0.5.0](https://github.com/meli0r1/FckCensor-iOS/releases/tag/v0.5.0): открой **Assets → FckCensor-unsigned.ipa** или [скачай файл напрямую](https://github.com/meli0r1/FckCensor-iOS/releases/download/v0.5.0/FckCensor-unsigned.ipa). Вход в GitHub не требуется. Затем Sideloadly подпишет приложение твоим Apple ID и установит его на телефон.
+
+Сборку из исходников можно получить через GitHub Actions или выполнить самостоятельно на Mac с Xcode.
 
 ## Получить IPA с GitHub
 

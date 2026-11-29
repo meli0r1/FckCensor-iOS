@@ -15,6 +15,8 @@
 
 Это самостоятельная iPhone-версия проекта [F_ckCensor](https://github.com/S4YN3X/F_ckCensor). Текущая версия — **0.5.0**. История изменений и подробности реализации доступны в [CHANGELOG.md](CHANGELOG.md).
 
+[**Скачать IPA 0.5.0**](https://github.com/meli0r1/FckCensor-iOS/releases/download/v0.5.0/FckCensor-unsigned.ipa) · [Описание релиза](https://github.com/meli0r1/FckCensor-iOS/releases/tag/v0.5.0)
+
 ## Что умеет плеер
 
 | Возможность | Как это работает |
@@ -36,14 +38,15 @@
 
 Понадобятся **iPhone с iOS 16 или новее**, аккаунт Яндекс Музыки и действующая подписка для прослушивания оригинальных треков.
 
-### Получить сборку с GitHub
+### Скачать готовый IPA
 
-1. Открой [Actions → iOS build](https://github.com/meli0r1/FckCensor-iOS/actions/workflows/ios.yml).
-2. Выбери успешный запуск. В разделе **Artifacts** скачай **FckCensor-iPhone**. Для скачивания войди в GitHub.
-3. Распакуй архив: внутри будет `FckCensor-unsigned.ipa` и журналы сборки.
-4. Подпиши и установи IPA через [Sideloadly](https://sideloadly.io/) со своим Apple ID.
+1. Открой [релиз 0.5.0](https://github.com/meli0r1/FckCensor-iOS/releases/tag/v0.5.0).
+2. В разделе **Assets** скачай **FckCensor-unsigned.ipa**. Можно воспользоваться [прямой ссылкой](https://github.com/meli0r1/FckCensor-iOS/releases/download/v0.5.0/FckCensor-unsigned.ipa); вход в GitHub не требуется.
+3. Подпиши и установи IPA через [Sideloadly](https://sideloadly.io/) со своим Apple ID.
 
-Владелец репозитория также может запустить сборку вручную кнопкой **Run workflow**. Сборка создаёт неподписанный IPA; подпись для установки выполняется на твоём компьютере. Секреты Яндекса и Apple ID для сборки не требуются.
+Свежую сборку из исходников также можно получить в [Actions → iOS build](https://github.com/meli0r1/FckCensor-iOS/actions/workflows/ios.yml). Владелец репозитория может запустить её вручную кнопкой **Run workflow**. В успешном запуске открой **Artifacts → FckCensor-iPhone**: в архиве находятся IPA и журналы сборки. Для скачивания артефакта нужен вход в GitHub.
+
+IPA не подписан; подпись для установки выполняется на твоём компьютере. Секреты Яндекса и Apple ID для сборки не требуются.
 
 Пошаговая инструкция установки и обновления — в [INSTALL_IPHONE.md](INSTALL_IPHONE.md).
 
@@ -94,6 +97,8 @@ swift test --package-path Core
 ## Благодарности
 
 **Отдельное спасибо [S4YN3X](https://github.com/S4YN3X) за [оригинальный репозиторий F_ckCensor](https://github.com/S4YN3X/F_ckCensor), его идею и основу, благодаря которой появился этот iPhone-порт.**
+
+В разработке iOS-версии, интерфейса и проверок участвовал **OpenAI Codex** — ИИ-помощник для разработки.
 
 Также спасибо авторам [FkCensorData](https://github.com/fcensor-data/FkCensorData), [FckCensorData](https://github.com/Hazzz895/FckCensorData) и [yandex-music-api](https://github.com/MarshalX/yandex-music-api) за базы замен и описание протокола Яндекс Музыки.
 
