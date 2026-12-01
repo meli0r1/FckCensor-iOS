@@ -30,6 +30,25 @@ final class PlayerLikeCommandTests: XCTestCase {
         XCTAssertTrue(addition.desiredLiked)
     }
 
+    func testFavoriteStarPositiveEventsToggleSyncedStateAndNegativeOnlyRemoves() {
+        var state = PlayerLikeCommandState()
+        state.update(track: track("a"), accountID: "1", liked: false, enabled: true)
+        guard case .request(let addition) = state.claimFeedback(isNegative: false) else { return XCTFail("First star tap adds") }
+        XCTAssertTrue(addition.desiredLiked)
+        guard case .unavailable = state.claimFeedback(isNegative: false) else { return XCTFail("Pending duplicate must not toggle") }
+        state.update(track: track("a"), accountID: "1", liked: true, enabled: true)
+        state.complete(addition)
+        guard case .request(let removal) = state.claimFeedback(isNegative: false) else { return XCTFail("Second star tap removes even without a negative flag") }
+        XCTAssertFalse(removal.desiredLiked)
+        state.update(track: track("a"), accountID: "1", liked: false, enabled: true)
+        state.complete(removal)
+        guard case .alreadySet = state.claimFeedback(isNegative: true) else { return XCTFail("Negative on an unliked track must be a no-op") }
+        XCTAssertTrue(state.isEnabled)
+        state.update(track: track("a"), accountID: "1", liked: true, enabled: true)
+        guard case .request(let explicitRemoval) = state.claimFeedback(isNegative: true) else { return XCTFail("Negative on a liked track removes") }
+        XCTAssertFalse(explicitRemoval.desiredLiked)
+    }
+
     func testDuplicateRequestsAreSuppressedAndTargetSurvivesTrackChange() {
         var state = PlayerLikeCommandState()
         state.update(track: track("a"), accountID: "1", liked: false, enabled: true)

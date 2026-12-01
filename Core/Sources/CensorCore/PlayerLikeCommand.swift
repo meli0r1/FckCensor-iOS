@@ -49,6 +49,13 @@ struct PlayerLikeCommandState {
             track: track, accountID: accountID, desiredLiked: desiredLiked))
     }
 
+    mutating func claimFeedback(isNegative: Bool) -> PlayerLikeClaim {
+        // The native favorite star is a toggle. Some system surfaces send a
+        // positive event for both taps, so derive the frozen target state here.
+        // An explicitly negative event always means remove, never add.
+        claim(desiredLiked: isNegative ? false : !liked)
+    }
+
     func canPerform(_ request: PlayerLikeRequest) -> Bool {
         enabled && pending == request.id && generation == request.generation && accountID == request.accountID
     }
@@ -70,9 +77,9 @@ private final class PlayerLikeCommandBox: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         state.update(track: track, accountID: accountID, liked: liked, enabled: enabled)
     }
-    func claim(desiredLiked: Bool) -> PlayerLikeClaim {
+    func claimFeedback(isNegative: Bool) -> PlayerLikeClaim {
         lock.lock(); defer { lock.unlock() }
-        return state.claim(desiredLiked: desiredLiked)
+        return state.claimFeedback(isNegative: isNegative)
     }
     func canPerform(_ request: PlayerLikeRequest) -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -106,8 +113,8 @@ final class PlayerLikeCommand {
         registration = self.command.addTarget { [weak self] event in
             guard let feedback = event as? MPFeedbackCommandEvent else { return .commandFailed }
             // Do not retain the framework event across a concurrency boundary.
-            let desiredLiked = !feedback.isNegative
-            switch box.claim(desiredLiked: desiredLiked) {
+            let isNegative = feedback.isNegative
+            switch box.claimFeedback(isNegative: isNegative) {
             case .noContent: return .noSuchContent
             case .unavailable: return .commandFailed
             case .alreadySet: return .success
