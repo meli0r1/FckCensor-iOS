@@ -16,7 +16,8 @@ concurrency:
 jobs:
   build:
     name: Test and build iPhone app
-    runs-on: macos-15-intel
+    # macOS 15 Intel aborts on a plain SwiftUI Canvas (runner-images #15251).
+    runs-on: macos-26-intel
     timeout-minutes: 25
     steps:
       - name: Check out source
