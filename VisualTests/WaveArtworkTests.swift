@@ -126,7 +126,7 @@ final class WaveArtworkTests: XCTestCase {
         XCTAssertTrue(returned, "Returning to the original viewport must restart sampling")
     }
 
-    func testNavigationReturnWithSameGeometryRestartsArtwork() async throws {
+    func testNavigationReturnWithSameGeometryKeepsArtworkResponsive() async throws {
         let model = WaveHarnessModel()
         let surface = WaveTestWindow(model: model)
         defer { surface.close() }
@@ -134,12 +134,18 @@ final class WaveArtworkTests: XCTestCase {
         XCTAssertTrue(started)
         let originalBounds = surface.host.bounds
         model.path = [1]
-        let hidden = await stableReadCount(model, surface: surface)
-        XCTAssertNotNil(hidden, "The covered navigation root must stop sampling")
+        // NavigationStack may retain an appeared root behind the destination on
+        // macOS. Exercise the round trip without assuming a disappearance event.
+        try await Task.sleep(nanoseconds: 250_000_000)
+        surface.draw()
         let beforeReturn = model.reads
+        let beforeRender = model.probe.snapshot
         model.path = []
-        let returned = await waitFor(surface) { model.reads >= beforeReturn + 3 }
-        XCTAssertTrue(returned, "Reappearing with an unchanged rectangle must not leave the sampler disabled")
+        let returned = await waitFor(surface) {
+            let rendered = model.probe.snapshot
+            return model.reads >= beforeReturn + 3 && rendered.count > beforeRender.count && rendered.phase > beforeRender.phase
+        }
+        XCTAssertTrue(returned, "Returning at the same size must produce fresh samples and newly drawn audio frames")
         XCTAssertEqual(surface.host.bounds, originalBounds)
     }
 
