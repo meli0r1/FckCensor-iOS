@@ -85,6 +85,16 @@ final class PlayerEqualizer {
         var callbacks = MTAudioProcessingTapCallbacks(version: kMTAudioProcessingTapCallbacksVersion_0,
             clientInfo: nil, init: equalizerTapInit, finalize: equalizerTapFinalize,
             prepare: equalizerTapPrepare, unprepare: equalizerTapUnprepare, process: equalizerTapProcess)
+        let tap: MTAudioProcessingTap
+#if compiler(>=6.2)
+        // SDK 26 imports the retained out-parameter as an ARC-managed CF object.
+        var created: MTAudioProcessingTap?
+        let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
+            kMTAudioProcessingTapCreationFlag_PostEffects, &created)
+        guard status == noErr, let created = created else { throw PlayerEqualizerError.tap(status) }
+        tap = created
+#else
+        // Xcode 15/16 expose the same create result through Unmanaged.
         var created: Unmanaged<MTAudioProcessingTap>?
         let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
             kMTAudioProcessingTapCreationFlag_PostEffects, &created)
@@ -92,7 +102,8 @@ final class PlayerEqualizer {
             if let created = created { _ = created.takeRetainedValue() }
             throw PlayerEqualizerError.tap(status)
         }
-        let tap = created.takeRetainedValue()
+        tap = created.takeRetainedValue()
+#endif
         let storage: UnsafeMutableRawPointer? = MTAudioProcessingTapGetStorage(tap)
         guard let state = storage else { throw PlayerEqualizerError.allocation }
         let processor = PlayerEqualizer(tap: tap, state: state)
