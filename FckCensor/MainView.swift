@@ -7,6 +7,7 @@ struct MainView: View {
     @EnvironmentObject var player: AudioPlayer
     @EnvironmentObject var offline: OfflineModel
     @EnvironmentObject var preferences: AudioPreferences
+    @EnvironmentObject var equalizer: EqualizerModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var playerMorph
@@ -54,7 +55,8 @@ struct MainView: View {
         } message: { Text(errorText) }
         .task {
             BackgroundDownloads.shared.setForeground(scenePhase == .active)
-            offline.bind(library, preferences: preferences); player.bind(library: library, offline: offline, preferences: preferences)
+            equalizer.bind(accountDirectory: library.userDirectory)
+            offline.bind(library, preferences: preferences); player.bind(library: library, offline: offline, preferences: preferences, equalizer: equalizer)
             await library.refresh(force: false)
             if library.connected { await library.sync(force: false); await wave.loadStations() }
         }
@@ -63,10 +65,10 @@ struct MainView: View {
             BackgroundDownloads.shared.setForeground(phase == .active)
             if phase == .active { offline.bind(library, preferences: preferences) }
             if phase == .active { Task { await library.refresh(force: false); if library.connected { await library.sync(force: false) } } }
-            else { player.saveSession() }
+            else { player.saveSession(); equalizer.flush() }
         }
         .onChange(of: library.connected) { connected in if connected { Task { await wave.loadStations() } } }
-        .onChange(of: library.accountID) { _ in query = ""; results = []; artists = []; searchError = nil; offline.bind(library, preferences: preferences); player.bind(library: library, offline: offline, preferences: preferences) }
+        .onChange(of: library.accountID) { _ in query = ""; results = []; artists = []; searchError = nil; equalizer.bind(accountDirectory: library.userDirectory); offline.bind(library, preferences: preferences); player.bind(library: library, offline: offline, preferences: preferences, equalizer: equalizer) }
         .onChange(of: preferences.effectiveStreaming) { _ in player.qualityChanged() }
         .onChange(of: library.updated) { _ in updateCatalogSearch() }
     }
@@ -213,7 +215,7 @@ struct MainView: View {
                         Button { player.playLiked(first, tracks: library.liked, library: library) } label: { Label("Слушать", systemImage: "play.fill").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.large)
                     }
                     Button { Task { await library.sync() } } label: { if library.syncing { ProgressView() } else { Image(systemName: "arrow.clockwise").font(.title3) } }.disabled(library.syncing).accessibilityLabel("Обновить коллекцию")
-                    Button { offline.enqueue(library.liked) } label: { Image(systemName: "arrow.down.circle").font(.title3) }.accessibilityLabel("Скачать Мне нравится").disabled(library.liked.isEmpty)
+                    BatchDownloadButton(tracks: library.liked).accessibilityLabel("Скачать Мне нравится")
                 }
                 if library.liked.isEmpty && !library.syncing { Text("Коллекция пока пустая. Обнови её после подключения аккаунта.").foregroundStyle(.secondary) }
                 ForEach(library.liked) { track in MusicTrackButton(track: track, queue: library.liked) }

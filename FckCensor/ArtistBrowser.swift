@@ -279,6 +279,7 @@ struct CatalogTrackButton: View {
     @State private var artist: ArtistReference?
     @State private var album: MusicAlbum?
     @State private var proposal: ReplacementProposal?
+    @State private var showTrackEQ = false
     private var original: YandexTrack { PlaybackEntry.replacement(track).track }
     private var firstArtist: ArtistReference {
         let name = track.artist.components(separatedBy: ", ").first ?? track.artist
@@ -299,7 +300,9 @@ struct CatalogTrackButton: View {
                     Spacer(minLength: 0)
                 }.padding(.vertical, 4).contentShape(Rectangle())
             }.buttonStyle(.plain)
+            TrackDownloadButton(track: original, forceReplacement: true)
             Menu {
+                Button("Эквалайзер этого трека") { showTrackEQ = true }
                 Button("Перейти к исполнителю") { artist = firstArtist }
                 if let id = track.albumID {
                     Button("Перейти к альбому") { album = MusicAlbum(id: id, title: track.albumTitle ?? "Альбом", artist: track.artist, artistID: track.artistID, cover: track.cover, year: track.albumYear) }
@@ -312,6 +315,7 @@ struct CatalogTrackButton: View {
                 Button("Предложить другую версию") { proposal = ReplacementProposal(id: track.id, title: track.title, artist: track.artist, replacementURL: track.audio) }
             } label: { Image(systemName: "ellipsis").foregroundStyle(.secondary).padding(10).contentShape(Rectangle()) }
         }.sheet(item: $artist) { reference in NavigationStack { ArtistScreen(reference: reference) } }
+            .sheet(isPresented: $showTrackEQ) { EqualizerView(trackID: track.id, trackTitle: track.title) }
             .sheet(item: $album) { album in NavigationStack { AlbumScreen(initial: album) } }
             .sheet(item: $proposal) { proposal in ReplacementReportView(proposal: proposal) }
     }
@@ -334,6 +338,7 @@ struct MusicTrackButton: View {
     @State private var album: MusicAlbum?
     @State private var proposal: ReplacementProposal?
     @State private var waveError: String?
+    @State private var showTrackEQ = false
     var body: some View {
         let replacement = library.version(for: track.id) == .original ? nil : library.replacement(for: track)
         HStack(spacing: 4) {
@@ -341,7 +346,7 @@ struct MusicTrackButton: View {
                 HStack(spacing: 13) {
                 Artwork(url: replacement?.cover ?? track.cover, size: 54)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(replacement?.title ?? track.title).font(.subheadline.weight(.semibold)).lineLimit(1).foregroundStyle(player.current?.id == track.id ? .red : .white)
+                    Text(replacement?.title ?? track.title).font(.subheadline.weight(.semibold)).lineLimit(2).foregroundStyle(player.current?.id == track.id ? .red : .white)
                     Text(replacement?.artist ?? track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -349,7 +354,9 @@ struct MusicTrackButton: View {
                 }.padding(.vertical, 4).contentShape(Rectangle())
             }.buttonStyle(.plain)
             TrackLikeButton(track: track).padding(.horizontal, 6)
+            TrackDownloadButton(track: track)
             Menu {
+                Button("Эквалайзер этого трека") { showTrackEQ = true }
                 Button("Волна по треку") {
                     Task {
                         do { let station = try WaveStation.seeded(.track, id: track.id, title: track.title); _ = try await player.startWave(station, library: library) }
@@ -376,6 +383,7 @@ struct MusicTrackButton: View {
                 }
             } label: { Image(systemName: "ellipsis").foregroundStyle(.secondary).padding(10).contentShape(Rectangle()) }
         }.sheet(item: $artist) { reference in NavigationStack { ArtistScreen(reference: reference) } }
+            .sheet(isPresented: $showTrackEQ) { EqualizerView(trackID: track.id, trackTitle: track.title) }
             .sheet(item: $album) { album in NavigationStack { AlbumScreen(initial: album) } }
             .sheet(item: $proposal) { proposal in ReplacementReportView(proposal: proposal) }
             .alert("Не удалось включить волну", isPresented: Binding(get: { waveError != nil }, set: { if !$0 { waveError = nil } })) {

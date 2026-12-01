@@ -18,6 +18,7 @@ struct NowPlayingView: View {
     @State private var proposal: ReplacementProposal?
     @State private var showQueue = false
     @State private var showLyrics = false
+    @State private var showEqualizer = false
     @State private var coverCloseOffset: CGFloat = 0
     @State private var coverHorizontalInteraction = false
     @State private var coverChangingTrack = false
@@ -43,6 +44,7 @@ struct NowPlayingView: View {
                                 timeline.disabled(coverChangingTrack)
                                     .opacity(transitioning ? 0 : 1).animation(.easeOut(duration: 0.18), value: transitioning)
                                 playbackControls
+                                if let notice = player.equalizerNotice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
                                 if let original = player.currentOriginal {
                                     quickActions(original).disabled(coverChangingTrack)
                                         .opacity(transitioning ? 0 : 1).animation(.easeOut(duration: 0.18), value: transitioning)
@@ -69,6 +71,7 @@ struct NowPlayingView: View {
             .sheet(item: $proposal) { proposal in ReplacementReportView(proposal: proposal) }
             .sheet(isPresented: $showQueue) { QueueScreen() }
             .sheet(isPresented: $showLyrics) { LyricsScreen() }
+            .sheet(isPresented: $showEqualizer) { EqualizerView(trackID: player.current?.id, trackTitle: player.current?.title) }
             .task(id: player.current?.cover) {
                 let found = await PlayerPaletteLoader.load(player.current?.cover)
                 guard !Task.isCancelled else { return }; palette = found
@@ -82,6 +85,7 @@ struct NowPlayingView: View {
                 Text(player.waveTitle ?? "Сейчас играет").font(.caption.weight(.semibold)).lineLimit(1)
             }.frame(maxWidth: .infinity)
             Menu {
+                Button("Эквалайзер этого трека") { showEqualizer = true }
                 if let original = player.currentOriginal { TrackVersionMenu(track: original) }
                 if let track = player.current {
                     if let id = track.albumID {
@@ -132,7 +136,9 @@ struct NowPlayingView: View {
             } label: { Image(systemName: library.disliked.contains(original.id) ? "hand.thumbsdown.fill" : "hand.thumbsdown") }
                 .disabled(library.syncing || library.reactionBusy.contains(original.id)).accessibilityLabel("Не рекомендовать")
             Spacer()
-            Button { offline.enqueue([original]) } label: { Image(systemName: offline.has(original.id) ? "checkmark.circle" : "arrow.down.circle") }.accessibilityLabel("Скачать трек")
+            TrackDownloadButton(track: original, forceReplacement: player.isReplacement)
+            Spacer()
+            Button { showEqualizer = true; AppFeedback.tap() } label: { Image(systemName: "slider.vertical.3") }.accessibilityLabel("Эквалайзер")
             Spacer()
             Button { AppFeedback.tap(); showQueue = true } label: { Image(systemName: "list.bullet") }.accessibilityLabel("Очередь")
             Spacer()

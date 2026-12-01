@@ -97,7 +97,7 @@ struct PlaylistScreen: View {
                 Text("\(tracks.isEmpty ? playlist.count : tracks.count) треков").foregroundStyle(.secondary)
                 HStack {
                     if let first = tracks.first { Button { player.playLiked(first, tracks: tracks, library: library) } label: { Label("Слушать", systemImage: "play.fill") }.buttonStyle(.borderedProminent) }
-                    Button { offline.enqueue(tracks) } label: { Label("Скачать", systemImage: "arrow.down.circle") }.buttonStyle(.bordered).disabled(tracks.isEmpty)
+                    BatchDownloadButton(tracks: tracks, title: "Скачать").buttonStyle(.bordered)
                 }
                 if busy { ProgressView("Обновляем плейлист…") }
                 if let error = error { Text(error).font(.footnote).foregroundStyle(.secondary) }

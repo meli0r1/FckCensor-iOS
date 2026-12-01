@@ -13,6 +13,7 @@ final class AudioPlayer: ObservableObject {
     @Published var isReplacement = false
     @Published var waveTitle: String?
     @Published var waveNotice: String?
+    @Published private(set) var equalizerNotice: String?
     @Published private(set) var startingWave = false
     @Published var autoContinue = UserDefaults.standard.object(forKey: "autoContinue") as? Bool ?? true {
         didSet {
@@ -46,6 +47,7 @@ final class AudioPlayer: ObservableObject {
         let item: AVPlayerItem
         let replaced: Bool
         var requestedQuality: ResolvedAudioQuality? = nil
+        var equalizer: PlayerEqualizer? = nil
     }
     private var player = AVPlayer()
     private var currentSource: AudioSource?
@@ -54,6 +56,13 @@ final class AudioPlayer: ObservableObject {
     private weak var library: LibraryModel?
     private weak var offline: OfflineModel?
     private weak var preferences: AudioPreferences?
+    private weak var equalizerModel: EqualizerModel?
+    private var equalizerSubscription: AnyCancellable?
+    private var currentEqualizer: PlayerEqualizer?
+    private var outgoingEqualizer: PlayerEqualizer?
+    private var outgoingEqualizerTrackID: String?
+    private var currentEqualizerEnabled = false
+    private var interruption = PlaybackInterruption()
     private var playingQuality: ResolvedAudioQuality?
     private var needsQualityReload = false
     private var waveRequestID = UUID()
@@ -114,7 +123,16 @@ final class AudioPlayer: ObservableObject {
         })
         notifications.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-            Task { @MainActor [weak self] in if type == AVAudioSession.InterruptionType.began.rawValue { self?.pause() } }
+            let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if type == AVAudioSession.InterruptionType.began.rawValue {
+                    self.interruption.begin(entry: self.selectedID, intendedToPlay: self.playing || self.loading)
+                    self.pause(preserveInterruptionResume: true)
+                } else if type == AVAudioSession.InterruptionType.ended.rawValue {
+                    if self.interruption.end(shouldResume: AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume), selectedEntry: self.selectedID) { self.resume() }
+                }
+            }
         })
         notifications.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
@@ -211,9 +229,17 @@ final class AudioPlayer: ObservableObject {
             } else { throw error }
         }
         if Task.isCancelled { usable.cancel(); throw CancellationError() }
-        let item = AVPlayerItem(asset: usable.asset)
-        item.preferredForwardBufferDuration = 5
-        return Prepared(entry: entry, track: track, source: usable, item: item, replaced: replaced, requestedQuality: requestedQuality)
+        return try await makePrepared(entry: entry, track: track, source: usable, replaced: replaced, quality: requestedQuality)
+    }
+
+    private func makePrepared(entry: Entry, track: CensorTrack, source: AudioSource, replaced: Bool, quality: ResolvedAudioQuality?) async throws -> Prepared {
+        let item = AVPlayerItem(asset: source.asset); item.preferredForwardBufferDuration = 5
+        var processor: PlayerEqualizer?
+        if let model = equalizerModel {
+            processor = try? await PlayerEqualizer.attach(to: item, configuration: model.configuration(for: entry.track.id))
+        }
+        if Task.isCancelled { source.cancel(); throw CancellationError() }
+        return Prepared(entry: entry, track: track, source: source, item: item, replaced: replaced, requestedQuality: quality, equalizer: processor)
     }
 
     private func load(_ entry: Entry, resumeAt: Double = 0) {
@@ -225,6 +251,7 @@ final class AudioPlayer: ObservableObject {
         playing = false
         loading = true
         selectedID = entry.id
+        if interruption.isInterrupted { loading = false; interruption.requestPlay(entry: entry.id); return }
         let pendingPrefetch = plannedNext?.id == entry.id ? prefetchTask : nil
         if plannedNext?.id != entry.id { clearNext() }
         loadingTask = Task { [weak self] in
@@ -269,11 +296,13 @@ final class AudioPlayer: ObservableObject {
         } else {
             outgoingPlayer = oldPlayer
             outgoingSource = oldSource
+            outgoingEqualizer = currentEqualizer; outgoingEqualizerTrackID = current?.id
         }
         player = warmPlayer ?? AVPlayer(playerItem: prepared.item)
         player.automaticallyWaitsToMinimizeStalling = true
         player.volume = fade ? 0 : 1
         currentSource = prepared.source
+        currentEqualizer = prepared.equalizer
         offline?.currentFile = prepared.source.localFile
         currentEntry = prepared.entry
         playingQuality = prepared.requestedQuality
@@ -285,6 +314,7 @@ final class AudioPlayer: ObservableObject {
         currentSource?.activate()
         let newArtwork = current?.id != prepared.track.id || current?.cover != prepared.track.cover
         current = prepared.track
+        updateEqualizers()
         selectedID = prepared.entry.id
         isReplacement = prepared.replaced
         position = 0
@@ -352,7 +382,7 @@ final class AudioPlayer: ObservableObject {
                 guard try await source.asset.load(.isPlayable) else { throw PlaybackFailure(detail: "Неподдерживаемое аудио.") }
                 try Task.checkCancellation()
                 guard let entry = self.currentEntry else { return }
-                let prepared = Prepared(entry: entry, track: recoveredTrack, source: source, item: AVPlayerItem(asset: source.asset), replaced: self.isReplacement, requestedQuality: self.playingQuality)
+                let prepared = try await self.makePrepared(entry: entry, track: recoveredTrack, source: source, replaced: self.isReplacement, quality: self.playingQuality)
                 self.activate(prepared, warmPlayer: nil, fade: false, resumeAt: resumeAt)
                 self.fallbackUsed = true
             } catch {
@@ -372,6 +402,7 @@ final class AudioPlayer: ObservableObject {
     }
     private func tick() {
         guard !loading else { return }
+        updateEqualizerAvailability()
         let time = player.currentTime().seconds
         let length = player.currentItem?.duration.seconds ?? 0
         position = time.isFinite ? max(0, time) : 0
@@ -500,13 +531,16 @@ final class AudioPlayer: ObservableObject {
         fadeTask?.cancel(); fadeTask = nil
         outgoingPlayer?.pause(); outgoingPlayer?.replaceCurrentItem(with: nil); outgoingPlayer = nil
         outgoingSource?.cancel(); outgoingSource = nil
+        outgoingEqualizer = nil; outgoingEqualizerTrackID = nil
         player.volume = 1
     }
 
     func resume() {
-        guard current != nil, !loading else { return }
+        if interruption.isInterrupted { interruption.requestPlay(entry: selectedID); return }
+        guard !loading else { return }
         if let deadline = sleepDeadline, deadline <= Date() { cancelSleepTimer(); pause(); return }
         if let pending = pendingLoad { load(pending.item, resumeAt: pending.time); return }
+        guard current != nil else { return }
         if let position = restoredPosition, let entry = currentEntry { load(entry, resumeAt: position); return }
         if needsQualityReload { needsQualityReload = false; reloadVersion(); return }
         if player.currentItem == nil, let entry = currentEntry { load(entry, resumeAt: position); return }
@@ -517,7 +551,8 @@ final class AudioPlayer: ObservableObject {
             if plannedNext == nil { planNext() }
         } catch { message = error.localizedDescription }
     }
-    func pause() {
+    func pause(preserveInterruptionResume: Bool = false) {
+        if !preserveInterruptionResume { interruption.cancelResume() }
         cancelContinuation()
         cancelWaveRequest()
         activationID = UUID()
@@ -533,6 +568,8 @@ final class AudioPlayer: ObservableObject {
         observation = nil
         if let clock = clock { clock.player.removeTimeObserver(clock.token); self.clock = nil }
         player.replaceCurrentItem(with: nil); currentSource?.cancel(); currentSource = nil; currentEntry = nil
+        currentEqualizer = nil; equalizerNotice = nil
+        currentEqualizerEnabled = false
         offline?.currentFile = nil
         artworkTask?.cancel(); artworkTask = nil; artwork = nil; artworkID = UUID()
         current = nil; selectedID = nil; order = PlaybackOrder(); position = 0; duration = 0; restoredPosition = nil; pendingLoad = nil
@@ -542,6 +579,7 @@ final class AudioPlayer: ObservableObject {
     func toggle() { playing ? pause() : resume() }
     func seek(_ seconds: Double) {
         guard !loading else { return }
+        currentEqualizer?.reset()
         if let pending = pendingLoad, pending.item.id == currentEntry?.id { pendingLoad = (pending.item, max(0, min(seconds, duration))) }
         let wasFading = outgoingPlayer != nil
         finishFade()
@@ -703,8 +741,12 @@ final class AudioPlayer: ObservableObject {
         }
     }
 
-    func bind(library: LibraryModel, offline: OfflineModel, preferences: AudioPreferences) {
+    func bind(library: LibraryModel, offline: OfflineModel, preferences: AudioPreferences, equalizer: EqualizerModel? = nil) {
         self.offline = offline; self.preferences = preferences
+        if equalizerModel !== equalizer {
+            equalizerModel = equalizer
+            equalizerSubscription = equalizer?.$settings.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateEqualizers() }
+        }
         guard boundAccount != library.accountID else { self.library = library; return }
         stop()
         self.library = library; boundAccount = library.accountID; sessionDirectory = library.userDirectory; history = []
@@ -733,6 +775,21 @@ final class AudioPlayer: ObservableObject {
         position = saved.position.isFinite ? max(0, min(saved.position, duration > 0 ? duration : saved.position)) : 0
         restoredPosition = position; loading = false; playing = false
         if let track = current { loadArtwork(track) }; updateNowPlaying()
+    }
+    private func updateEqualizers() {
+        guard let model = equalizerModel else { return }
+        if let id = current?.id {
+            let configuration = model.configuration(for: id)
+            currentEqualizerEnabled = configuration.enabled
+            currentEqualizer?.update(configuration)
+            updateEqualizerAvailability()
+        }
+        if let ready = nextPrepared { ready.equalizer?.update(model.configuration(for: ready.entry.track.id)) }
+        if let id = outgoingEqualizerTrackID { outgoingEqualizer?.update(model.configuration(for: id)) }
+    }
+    private func updateEqualizerAvailability() {
+        let notice = currentEqualizerEnabled && (currentEqualizer == nil || currentEqualizer?.isUnsupported == true) ? "Для этого источника эквалайзер недоступен." : nil
+        if equalizerNotice != notice { equalizerNotice = notice }
     }
     func saveSession() {
         guard !restoring, !loading, order.current != nil, currentEntry?.id == order.current?.id,

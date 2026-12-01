@@ -3,6 +3,33 @@ import Combine
 import CryptoKit
 import ImageIO
 
+enum DownloadPresentationPhase: Equatable {
+    case idle, preparing, downloading, waiting, paused, saving, ready, failed
+    var busy: Bool { self == .preparing || self == .downloading || self == .waiting || self == .saving }
+}
+
+struct DownloadPresentation: Equatable {
+    var phase: DownloadPresentationPhase = .idle
+    var progress: Double?
+    var transferID: UUID?
+    var savedCount = 0
+    var totalCount = 1
+    var detail: String?
+    var percent: Int? { progress.map { Int((min(1, max(0, $0)) * 100).rounded(.down)) } }
+    var caption: String {
+        switch phase {
+        case .idle: return "Скачать"
+        case .preparing: return "Готовим загрузку"
+        case .downloading: return percent.map { "Скачивается: \($0)%" } ?? "Скачивается"
+        case .waiting: return detail ?? "Ожидаем загрузку"
+        case .paused: return percent.map { "На паузе: \($0)%" } ?? "На паузе"
+        case .saving: return detail ?? "Скачано, сохраняем"
+        case .ready: return "Скачано"
+        case .failed: return "Не удалось скачать — повторить"
+        }
+    }
+}
+
 @MainActor
 final class OfflineModel: ObservableObject {
     @Published private(set) var records: [OfflineRecord] = []
@@ -10,6 +37,8 @@ final class OfflineModel: ObservableObject {
     @Published private(set) var queuedCount = 0
     @Published private(set) var currentTitle: String?
     @Published private(set) var waiting = false
+    // Visible immediately, before the background service sends its first snapshot.
+    @Published private(set) var pendingDownloadKeys = Set<String>()
     @Published var message: String?
     @Published var wifiOnly = UserDefaults.standard.object(forKey: "offlineWiFiOnly") as? Bool ?? true {
         didSet { UserDefaults.standard.set(wifiOnly, forKey: "offlineWiFiOnly"); service.settingsChanged() }
@@ -29,6 +58,8 @@ final class OfflineModel: ObservableObject {
     private var importing = Set<UUID>()
     private var blockedForSpace = Set<UUID>()
     private var cancelledImports = Set<UUID>()
+    private var pendingDownloadIDs: [String: UUID] = [:]
+    private var enqueueTasks: [UUID: Task<Void, Never>] = [:]
     var currentFile: URL?
 
     init() {
@@ -43,8 +74,9 @@ final class OfflineModel: ObservableObject {
         guard accountID != library.accountID else { refresh(); return }
         let previous = accountID
         generation = UUID(); refreshTask?.cancel(); refreshTask = nil
+        enqueueTasks.values.forEach { $0.cancel() }; enqueueTasks = [:]; pendingDownloadIDs = [:]
         if let previous = previous { service.cancel(account: previous) }
-        accountID = library.accountID; transfers = []; records = []; importing = []; blockedForSpace = []; cancelledImports = []
+        accountID = library.accountID; transfers = []; records = []; importing = []; blockedForSpace = []; cancelledImports = []; pendingDownloadKeys = []
         queuedCount = 0; currentTitle = nil; waiting = false
         directory = library.userDirectory?.appendingPathComponent("Offline", isDirectory: true)
         guard let directory = directory, let account = accountID else { return }
@@ -81,26 +113,128 @@ final class OfflineModel: ObservableObject {
         return track
     }
     func has(_ id: String) -> Bool { records.contains { $0.track.id == id } }
-    func retry(_ id: UUID? = nil) { blockedForSpace = []; service.retry(id); refresh() }
-    func pause(_ id: UUID) { service.pause(id); AppFeedback.tap() }
-    func cancel(_ id: UUID) { cancelledImports.insert(id); service.cancel(id); AppFeedback.tap() }
-    func cancel() { cancelledImports.formUnion(transfers.map(\.id)); if let account = accountID { service.cancel(account: account) }; refresh() }
-    func enqueue(_ tracks: [YandexTrack]) {
-        guard let library = library, let account = accountID, directory != nil else { message = "Сначала подключи аккаунт."; return }
+    func downloadPresentation(for track: YandexTrack, forceReplacement: Bool = false) -> DownloadPresentation {
+        guard let selection = downloadSelection(for: track, forceReplacement: forceReplacement) else { return DownloadPresentation() }
+        if records.contains(where: { $0.id == selection.key && $0.fingerprint == selection.fingerprint }) {
+            return DownloadPresentation(phase: .ready, progress: 1, savedCount: 1)
+        }
+        if pendingDownloadKeys.contains(selection.key) { return DownloadPresentation(phase: .preparing) }
+        guard let job = transfers.first(where: { $0.key == selection.key }) else { return DownloadPresentation() }
+        let phase: DownloadPresentationPhase
+        switch job.state {
+        case .queued, .preparing: phase = .preparing
+        case .downloading: phase = .downloading
+        case .waiting: phase = .waiting
+        case .paused: phase = .paused
+        case .ready: phase = .saving
+        case .failed: phase = .failed
+        }
+        return DownloadPresentation(phase: phase, progress: job.state == .ready ? 1 : job.progress, transferID: job.id,
+            detail: job.state == .ready && blockedForSpace.contains(job.id) ? "Скачано — нужно освободить место" : job.error)
+    }
+    func downloadPresentation(for tracks: [YandexTrack]) -> DownloadPresentation {
+        var seen = Set<String>()
+        let values = tracks.compactMap { track -> DownloadPresentation? in
+            guard let selection = downloadSelection(for: track), seen.insert(selection.key).inserted else { return nil }
+            return downloadPresentation(for: track)
+        }
+        guard !values.isEmpty else { return DownloadPresentation(totalCount: 0) }
+        let saved = values.filter { $0.phase == .ready }.count
+        if saved == values.count { return DownloadPresentation(phase: .ready, progress: 1, savedCount: saved, totalCount: values.count) }
+        // Each song contributes one equal share. Unknown lengths contribute no partial
+        // progress until the system reports it; this never invents downloaded bytes.
+        let hasMeasuredProgress = values.contains { $0.progress != nil }
+        let progress = hasMeasuredProgress ? values.reduce(0.0) { $0 + ($1.progress ?? 0) } / Double(values.count) : nil
+        let phase: DownloadPresentationPhase
+        if values.contains(where: { $0.phase == .downloading }) { phase = .downloading }
+        else if values.contains(where: { $0.phase == .preparing }) { phase = .preparing }
+        else if values.contains(where: { $0.phase == .waiting }) { phase = .waiting }
+        else if values.contains(where: { $0.phase == .saving }) { phase = .saving }
+        else if values.contains(where: { $0.phase == .paused }) { phase = .paused }
+        else if values.contains(where: { $0.phase == .failed }) { phase = .failed }
+        else { phase = .idle }
+        return DownloadPresentation(phase: phase, progress: progress, savedCount: saved, totalCount: values.count,
+            detail: phase == .waiting ? values.first(where: { $0.phase == .waiting })?.detail : nil)
+    }
+    private struct DownloadSelection {
+        let key: String
+        let replacement: CensorTrack?
+        let fingerprint: String
+        let mode: AudioQualityMode
+    }
+    private func downloadSelection(for track: YandexTrack, forceReplacement: Bool = false) -> DownloadSelection? {
+        guard let library = library else { return nil }
+        let version = forceReplacement ? TrackVersion.replacement : library.version(for: track.id)
+        var replacement = version == .original ? nil : library.replacement(for: track)
+        if version == .replacement && replacement == nil {
+            replacement = records.first(where: { $0.id == track.id + ":replacement" })?.metadata
+        }
+        guard version != .replacement || replacement != nil else { return nil }
         let mode = preferences?.downloads ?? .high
         let quality = mode.resolved(on: preferences?.connection ?? QualityConnection())
-        var jobs: [BackgroundDownload] = []
-        for track in tracks {
-            let version = library.version(for: track.id), replacement = library.version(for: track.id) == .original ? nil : library.replacement(for: track)
-            if version == .replacement && replacement == nil { message = "Для \(track.title) пока нет замены в базе."; continue }
-            let job = BackgroundDownload(account: account, track: track, replacement: replacement, qualityMode: mode)
-            if records.contains(where: { $0.id == job.key && $0.fingerprint == quality.downloadFingerprint(replacement: replacement?.audio) }) { continue }
-            if !jobs.contains(where: { $0.key == job.key }) { jobs.append(job) }
+        return DownloadSelection(key: track.id + (replacement == nil ? ":original" : ":replacement"), replacement: replacement,
+            fingerprint: quality.downloadFingerprint(replacement: replacement?.audio), mode: mode)
+    }
+    func retry(_ id: UUID? = nil) {
+        blockedForSpace = []
+        for job in transfers where (id == nil || id == job.id) && (job.state == .failed || job.state == .paused) {
+            pendingDownloadKeys.insert(job.key); pendingDownloadIDs[job.key] = job.id
         }
-        let run = generation
-        Task {
-            do { try await service.enqueue(jobs); if run == generation { AppFeedback.success(); refresh() } }
-            catch { if run == generation { message = "Не удалось добавить загрузки: \(error.localizedDescription)" } }
+        service.retry(id); refresh()
+    }
+    func pause(_ id: UUID) {
+        if let key = transfers.first(where: { $0.id == id })?.key { pendingDownloadKeys.remove(key); pendingDownloadIDs.removeValue(forKey: key) }
+        service.pause(id); AppFeedback.tap()
+    }
+    func cancel(_ id: UUID) {
+        refreshTask?.cancel()
+        cancelledImports.insert(id)
+        if let key = transfers.first(where: { $0.id == id })?.key { pendingDownloadKeys.remove(key); pendingDownloadIDs.removeValue(forKey: key) }
+        service.cancel(id); AppFeedback.tap()
+    }
+    func cancel() {
+        cancelledImports.formUnion(transfers.map(\.id)); pendingDownloadKeys = []; pendingDownloadIDs = [:]
+        enqueueTasks.values.forEach { $0.cancel() }; enqueueTasks = [:]
+        if let account = accountID { service.cancel(account: account) }; refresh()
+    }
+    func enqueue(_ tracks: [YandexTrack]) {
+        guard library != nil, let account = accountID, directory != nil else { message = "Сначала подключи аккаунт."; return }
+        var jobs: [BackgroundDownload] = []
+        var retryIDs: [UUID] = []
+        for track in tracks {
+            guard let selection = downloadSelection(for: track) else { message = "Для \(track.title) пока нет замены в базе."; continue }
+            guard !pendingDownloadKeys.contains(selection.key), !jobs.contains(where: { $0.key == selection.key }) else { continue }
+            if records.contains(where: { $0.id == selection.key && $0.fingerprint == selection.fingerprint }) { continue }
+            if let current = transfers.first(where: { $0.key == selection.key }) {
+                if current.state != .failed && current.state != .paused { continue }
+                if current.qualityMode == selection.mode && current.replacement?.audio == selection.replacement?.audio {
+                    pendingDownloadKeys.insert(selection.key); pendingDownloadIDs[selection.key] = current.id; retryIDs.append(current.id); continue
+                }
+                cancelledImports.insert(current.id); service.cancel(current.id)
+            }
+            let job = BackgroundDownload(account: account, track: track, replacement: selection.replacement, qualityMode: selection.mode)
+            pendingDownloadKeys.insert(selection.key); pendingDownloadIDs[selection.key] = job.id; jobs.append(job)
+        }
+        guard !jobs.isEmpty || !retryIDs.isEmpty else { return }
+        refreshTask?.cancel()
+        for id in retryIDs { service.retry(id) }
+        let run = generation, requestID = UUID(), requestedJobs = jobs
+        enqueueTasks[requestID] = Task {
+            defer { enqueueTasks.removeValue(forKey: requestID) }
+            do {
+                try Task.checkCancellation()
+                try await service.enqueue(requestedJobs)
+                try Task.checkCancellation()
+                if run == generation { AppFeedback.success(); refresh() }
+            } catch {
+                if run == generation {
+                    for job in requestedJobs where pendingDownloadIDs[job.key] == job.id {
+                        pendingDownloadKeys.remove(job.key); pendingDownloadIDs.removeValue(forKey: job.key)
+                    }
+                    if !Task.isCancelled { message = "Не удалось добавить загрузки: \(error.localizedDescription)" }
+                    refresh()
+                }
+            }
         }
     }
     func remove(_ record: OfflineRecord) {
@@ -129,6 +263,9 @@ final class OfflineModel: ObservableObject {
             let jobs = await self.service.snapshot(account: account)
             guard !Task.isCancelled, self.generation == run else { return }
             self.transfers = jobs
+            for job in jobs where self.pendingDownloadIDs[job.key] == job.id && job.state != .paused {
+                self.pendingDownloadKeys.remove(job.key); self.pendingDownloadIDs.removeValue(forKey: job.key)
+            }
             self.queuedCount = jobs.count
             self.currentTitle = jobs.first(where: { $0.state == .downloading || $0.state == .preparing })?.track.title
             self.waiting = jobs.contains { $0.state == .waiting }
@@ -144,7 +281,8 @@ final class OfflineModel: ObservableObject {
         }
     }
     private func importFile(_ job: BackgroundDownload, run: UUID) async {
-        guard let directory = directory, let media = job.metadata, let file = service.resultFile(job), FileManager.default.fileExists(atPath: file.path) else { return }
+        guard generation == run, !cancelledImports.contains(job.id), let directory = directory, let media = job.metadata,
+              let file = service.resultFile(job), FileManager.default.fileExists(atPath: file.path) else { return }
         if records.contains(where: { $0.id == job.key && $0.fingerprint == job.fingerprint }) { service.acknowledge(job.id); return }
         let previous = records.first { $0.id == job.key }
         guard DownloadBudget.fits(file: job.received, used: usedBytes, replacing: previous?.bytes ?? 0, limit: Int64(max(128, limitMB)) * 1_000_000) else {
@@ -181,7 +319,7 @@ final class OfflineModel: ObservableObject {
             if let previous = previous, let oldName = previous.coverName, oldName != cover?.name, OfflineRecord.safeFile(previous.fileName, in: directory) != currentFile,
                let old = OfflineRecord.safeFile(oldName, in: directory) { try? FileManager.default.removeItem(at: old) }
             blockedForSpace.remove(job.id); service.acknowledge(job.id)
-        } catch { if generation == run { message = "Не удалось сохранить \(job.track.title): \(error.localizedDescription)" } }
+        } catch { if generation == run, !cancelledImports.contains(job.id) { message = "Не удалось сохранить \(job.track.title): \(error.localizedDescription)" } }
     }
     private func saveCover(_ url: URL?, stem: String, directory: URL) async throws -> (name: String, bytes: Int64)? {
         guard var url = url else { return nil }

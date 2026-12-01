@@ -33,6 +33,7 @@ struct AccountView: View {
     @State private var token = ""
     @State private var checking = false
     @State private var diagnostics: String?
+    @State private var showEqualizer = false
     @AppStorage("hapticFeedback") private var haptics = true
     var body: some View {
         NavigationStack {
@@ -51,6 +52,7 @@ struct AccountView: View {
                     Text("Токен хранится в Связке ключей этого iPhone и передаётся только API Яндекс Музыки. Для оригинальных треков нужна действующая подписка. Пароль вводится только у Яндекса.")
                 }
                 Section("Воспроизведение") {
+                    Button { showEqualizer = true } label: { Label("Эквалайзер", systemImage: "slider.vertical.3") }
                     Toggle("Продолжать музыку волной", isOn: $player.autoContinue)
                     LabeledContent("Плавный переход", value: player.crossfadeSeconds == 0 ? "Выключен" : "\(Int(player.crossfadeSeconds)) сек.")
                     Slider(value: $player.crossfadeSeconds, in: 0...8, step: 1).accessibilityLabel("Длительность плавного перехода")
@@ -86,6 +88,7 @@ struct AccountView: View {
                 }
                 Section { Text("F_ckCensor iOS \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") · предварительная версия\nПерсональная волна и каталог Яндекс Музыки с автоматическим выбором аудиозамен.").font(.footnote).foregroundStyle(.secondary) }
             }.navigationTitle("Подключение").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }
+                .sheet(isPresented: $showEqualizer) { EqualizerView() }
         }
     }
 }

@@ -13,11 +13,12 @@ def obj(key, content):
 def refs(keys):
     return '(' + ', '.join(ident(key) for key in keys) + ',)'
 
-sources = sorted(ROOT.glob('FckCensor/*.swift')) + sorted(ROOT.glob('Core/Sources/CensorCore/*.swift'))
+sources = sorted(ROOT.glob('FckCensor/*.swift')) + sorted(ROOT.glob('Core/Sources/CensorCore/*.swift')) + sorted(ROOT.glob('Core/Sources/CensorDSP/*.c'))
 files = [path.relative_to(ROOT).as_posix() for path in sources]
 resources = ['FckCensor/Assets.xcassets']
 for file in files:
-    obj('file:' + file, f'isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = {quoted(file)}; sourceTree = SOURCE_ROOT;')
+    file_type = 'sourcecode.c.c' if file.endswith('.c') else 'sourcecode.swift'
+    obj('file:' + file, f'isa = PBXFileReference; lastKnownFileType = {file_type}; path = {quoted(file)}; sourceTree = SOURCE_ROOT;')
     obj('build:' + file, f'isa = PBXBuildFile; fileRef = {ident("file:" + file)};')
 for file in resources:
     obj('file:' + file, f'isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = {quoted(file)}; sourceTree = SOURCE_ROOT;')
@@ -33,10 +34,12 @@ obj('target', f'isa = PBXNativeTarget; buildConfigurationList = {ident("target-c
 for owner in ['project', 'target']:
     for config in ['Debug', 'Release']:
         if owner == 'project':
-            settings = 'CLANG_ENABLE_MODULES = YES; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SWIFT_VERSION = 5.0;'
+            settings = 'CLANG_ENABLE_MODULES = YES; CLANG_C_LANGUAGE_STANDARD = gnu11; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SWIFT_VERSION = 5.0;'
             settings += ' SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf;' if config == 'Debug' else ' SWIFT_OPTIMIZATION_LEVEL = "-O"; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";'
         else:
             settings = 'CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = FckCensor/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = org.fcensor.FckCensor; PRODUCT_NAME = "$(TARGET_NAME)"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; TARGETED_DEVICE_FAMILY = "1,2"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; SWIFT_EMIT_LOC_STRINGS = YES; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";'
+            settings += ' SWIFT_OBJC_BRIDGING_HEADER = "FckCensor/Bridging-Header.h";'
+            settings += ' HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Core/Sources/CensorDSP/include");'
         obj(owner + config, f'isa = XCBuildConfiguration; buildSettings = {{ {settings} }}; name = {config};')
     obj(owner + '-config', f'isa = XCConfigurationList; buildConfigurations = {refs([owner + "Debug", owner + "Release"])}; defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;')
 obj('project', f'isa = PBXProject; attributes = {{ BuildIndependentTargetsInParallel = YES; LastUpgradeCheck = 1520; }}; buildConfigurationList = {ident("project-config")}; compatibilityVersion = "Xcode 14.0"; developmentRegion = ru; hasScannedForEncodings = 0; knownRegions = (ru, en, Base); mainGroup = {ident("main")}; productRefGroup = {ident("products")}; projectDirPath = ""; projectRoot = ""; targets = {refs(["target"])};')
@@ -56,4 +59,4 @@ reference = f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentif
  <ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES"/>
 </Scheme>
 ''', encoding='utf-8')
-print(f'Generated {project} ({len(files)} Swift files)')
+print(f'Generated {project} ({len(files)} source files)')
