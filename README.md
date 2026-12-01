@@ -83,6 +83,7 @@ bash build_ipa.sh
 | --- | --- |
 | `FckCensor/` | SwiftUI-интерфейс, воспроизведение, интеграция с Яндексом и загрузки. |
 | `Core/` | Модели, правила работы плеера и Swift-тесты. |
+| `Package.swift`, `VisualTests/` | Проверки реальной SwiftUI-карточки на Mac. |
 | `Branding/` | Исходник иконки и сведения об оформлении. |
 | `FckCensor.xcodeproj/` | Готовый проект Xcode. |
 | `build_ipa.sh` | Тесты, сборка и упаковка IPA. |
@@ -92,6 +93,12 @@ bash build_ipa.sh
 
 ```sh
 swift test --package-path Core
+```
+
+Проверка запуска и перерисовки карточки на Mac:
+
+```sh
+swift test
 ```
 
 Предложения и воспроизводимые ошибки можно оставлять в [Issues](https://github.com/meli0r1/FckCensor-iOS/issues). Для ошибки полезны версия приложения, модель iPhone, версия iOS и шаги воспроизведения.
