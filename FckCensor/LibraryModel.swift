@@ -114,6 +114,13 @@ final class LibraryModel: ObservableObject {
             if let file = userFile("playlists.json") { try? JSONEncoder().encode(found).write(to: file, options: .atomic) }
         } catch { if generation == accountGeneration { playlistNotice = "Плейлисты: \(error.localizedDescription)" } }
     }
+    // Remote feedback sends an explicit state. Repeated positive events must
+    // never turn a successfully synchronized like back off.
+    func setLiked(_ track: YandexTrack, liked desired: Bool) async -> Bool {
+        guard connected, accountID != nil, !syncing, !reactionBusy.contains(track.id) else { return false }
+        if liked.contains(where: { $0.id == track.id }) == desired { return true }
+        return await react(track)
+    }
     func react(_ track: YandexTrack, dislike: Bool = false) async -> Bool {
         guard !syncing, !reactionBusy.contains(track.id), let uid = accountID, let token = TokenStore.read() else { return false }
         let remove = dislike ? disliked.contains(track.id) : liked.contains { $0.id == track.id }

@@ -16,6 +16,15 @@ enum FCKEQFilterType {
     FCKEQLowPass = 3, FCKEQHighPass = 4
 };
 
+/* The render thread publishes a snapshot once per processed PCM block. The
+   control thread may read it without locks; zero means silence/no sample yet. */
+typedef struct FCKAudioLevels {
+    float energy;
+    float bass;
+    float beat;
+    uint32_t sequence;
+} FCKAudioLevels;
+
 typedef struct FCKEQBand {
     int32_t type;
     float frequency;
@@ -40,6 +49,7 @@ void FCKEQReset(void *state);
 /* Control-thread reset request; the render thread consumes it at a block boundary. */
 void FCKEQRequestReset(void *state);
 bool FCKEQIsUnsupported(void *state);
+FCKAudioLevels FCKEQReadAudioLevels(void *state);
 void FCKEQProcessInterleaved(void *state, float *samples, uint32_t frames, uint32_t channels);
 void FCKEQProcessPlanar(void *state, float * const *buffers, uint32_t frames, uint32_t channels);
 

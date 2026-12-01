@@ -75,13 +75,15 @@ struct MainView: View {
 
     private var navigation: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
-                    if tab == 0 { home }
-                    else if tab == 1 { collection }
-                    else { search }
-                }.padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 20)
-            }.background(Color.black)
+            GeometryReader { viewport in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 22) {
+                        if tab == 0 { home(viewportHeight: viewport.size.height) }
+                        else if tab == 1 { collection }
+                        else { search }
+                    }.padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 20)
+                }.coordinateSpace(name: "mainScrollViewport").background(Color.black)
+            }
                 .navigationTitle(tab == 0 ? "Моя волна" : tab == 1 ? "Коллекция" : "Поиск")
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
@@ -121,10 +123,11 @@ struct MainView: View {
         }
     }
 
-    private var home: some View {
+    private func home(viewportHeight: CGFloat) -> some View {
         Group {
             WaveHero(title: wave.selected.title, playing: player.waveTitle == wave.selected.title && player.playing,
-                busy: wave.starting, animated: scenePhase == .active && !reduceMotion,
+                busy: wave.starting, animated: scenePhase == .active && !reduceMotion && !showPlayer && !showAccount && !showWaveSettings && !showQueue,
+                viewportHeight: viewportHeight, player: player,
                 play: {
                     if player.waveTitle == wave.selected.title && player.current != nil { player.toggle() }
                     else { Task { await wave.start(player: player, library: library) } }
@@ -349,30 +352,28 @@ private struct SearchPlaceholders: View {
     }
 }
 
+private struct WaveHeroFramePreference: PreferenceKey {
+    static var defaultValue: CGRect { .zero }
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
+}
+
+@MainActor
 private struct WaveHero: View {
     let title: String
     let playing: Bool
     let busy: Bool
     let animated: Bool
+    let viewportHeight: CGFloat
+    let player: AudioPlayer
     let play: () -> Void
     let settings: () -> Void
+    @State private var visible = false
+
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color(red: 0.16, green: 0.07, blue: 0.26), Color(red: 0.08, green: 0.06, blue: 0.15), .black], startPoint: .topLeading, endPoint: .bottomTrailing)
-            TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !animated)) { timeline in
-                Canvas { context, size in
-                    let time = timeline.date.timeIntervalSinceReferenceDate * 0.7
-                    for line in 0..<7 {
-                        var path = Path()
-                        for step in 0...70 {
-                            let x = size.width * CGFloat(step) / 70
-                            let y = size.height * 0.45 + CGFloat(sin(Double(step) / 70 * .pi * 2 + time + Double(line) * 0.36) * (42 + Double(line) * 8))
-                            if step == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
-                        }
-                        context.stroke(path, with: .linearGradient(Gradient(colors: [.purple.opacity(0.3), .pink, .red, .orange.opacity(0.5)]), startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)), lineWidth: line == 3 ? 5 : 2)
-                    }
-                }
-            }.padding(.bottom, 40)
+            WaveReactiveArtwork(player: player, enabled: animated && visible && player.playing)
+                .padding(.bottom, 40).accessibilityHidden(true).allowsHitTesting(false)
             VStack(alignment: .leading, spacing: 14) {
                 HStack { Label("F_CKCENSOR", systemImage: "sparkles").font(.caption.weight(.bold)).tracking(2); Spacer(); Button(action: settings) { Image(systemName: "slider.horizontal.3").padding(10).background(.white.opacity(0.1), in: Circle()) }.accessibilityLabel("Настроить волну") }
                 Spacer()
@@ -384,6 +385,15 @@ private struct WaveHero: View {
                 }
             }.padding(22)
         }.frame(height: 330).clipShape(RoundedRectangle(cornerRadius: 28))
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: WaveHeroFramePreference.self, value: geometry.frame(in: .named("mainScrollViewport")))
+                }
+            }
+            .onPreferenceChange(WaveHeroFramePreference.self) { frame in
+                visible = frame.width > 0 && frame.maxY > 0 && frame.minY < viewportHeight
+            }
+            .onDisappear { visible = false }
     }
 }
 

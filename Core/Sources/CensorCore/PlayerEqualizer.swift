@@ -70,6 +70,11 @@ final class PlayerEqualizer {
     }
 
     var isUnsupported: Bool { FCKEQIsUnsupported(state) }
+    var audioLevels: PlaybackAudioLevels {
+        let values = FCKEQReadAudioLevels(state)
+        return PlaybackAudioLevels(energy: Double(values.energy), bass: Double(values.bass),
+            beat: Double(values.beat), sequence: values.sequence)
+    }
     func reset() { FCKEQRequestReset(state) }
 
     static func attach(to item: AVPlayerItem, configuration: EQProcessingConfiguration) async throws -> PlayerEqualizer {

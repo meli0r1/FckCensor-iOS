@@ -54,6 +54,8 @@ final class AudioPlayer: ObservableObject {
     private var currentEntry: Entry?
     private var selectedID: UUID?
     private weak var library: LibraryModel?
+    private var libraryReactionSubscription: AnyCancellable?
+    private var remoteLikeCommand: PlayerLikeCommand?
     private weak var offline: OfflineModel?
     private weak var preferences: AudioPreferences?
     private weak var equalizerModel: EqualizerModel?
@@ -95,6 +97,21 @@ final class AudioPlayer: ObservableObject {
     private var fadeTask: Task<Void, Never>?
     private var outgoingPlayer: AVPlayer?
     private var outgoingSource: AudioSource?
+
+    // Sampled only by the visible wave artwork, without publishing 30 updates
+    // per second through the entire player. Silent prerolls never contribute.
+    var audioReactiveLevels: PlaybackAudioLevels {
+        guard playing, !loading else { return .silence }
+        let incoming = player.timeControlStatus == .playing ? currentEqualizer?.audioLevels ?? .silence : .silence
+        let outgoing = outgoingPlayer?.timeControlStatus == .playing ? outgoingEqualizer?.audioLevels ?? .silence : .silence
+        let incomingGain = Double(player.volume)
+        let outgoingGain = Double(outgoingPlayer?.volume ?? 0)
+        return PlaybackAudioLevels(
+            energy: min(1, incoming.energy * incomingGain + outgoing.energy * outgoingGain),
+            bass: min(1, incoming.bass * incomingGain + outgoing.bass * outgoingGain),
+            beat: max(incoming.beat * incomingGain, outgoing.beat * outgoingGain),
+            sequence: (incoming.sequence &* 16_777_619) ^ outgoing.sequence)
+    }
 
     private var artwork: MPMediaItemArtwork?
     private var artworkTask: Task<Void, Never>?
@@ -149,6 +166,11 @@ final class AudioPlayer: ObservableObject {
             let time = event.positionTime
             Task { @MainActor [weak self] in self?.seek(time) }
             return .success
+        }
+        remoteLikeCommand = PlayerLikeCommand { [weak self] track, accountID, desiredLiked in
+            guard let self = self, let library = self.library, library.accountID == accountID else { return }
+            _ = await library.setLiked(track, liked: desiredLiked)
+            self.refreshRemoteLikeCommand()
         }
     }
 
@@ -234,10 +256,9 @@ final class AudioPlayer: ObservableObject {
 
     private func makePrepared(entry: Entry, track: CensorTrack, source: AudioSource, replaced: Bool, quality: ResolvedAudioQuality?) async throws -> Prepared {
         let item = AVPlayerItem(asset: source.asset); item.preferredForwardBufferDuration = 5
-        var processor: PlayerEqualizer?
-        if let model = equalizerModel {
-            processor = try? await PlayerEqualizer.attach(to: item, configuration: model.configuration(for: entry.track.id))
-        }
+        let configuration = equalizerModel?.configuration(for: entry.track.id)
+            ?? EQProcessingConfiguration(bands: [], preampDB: 0, enabled: false)
+        let processor = try? await PlayerEqualizer.attach(to: item, configuration: configuration)
         if Task.isCancelled { source.cancel(); throw CancellationError() }
         return Prepared(entry: entry, track: track, source: source, item: item, replaced: replaced, requestedQuality: quality, equalizer: processor)
     }
@@ -251,6 +272,7 @@ final class AudioPlayer: ObservableObject {
         playing = false
         loading = true
         selectedID = entry.id
+        refreshRemoteLikeCommand()
         if interruption.isInterrupted { loading = false; interruption.requestPlay(entry: entry.id); return }
         let pendingPrefetch = plannedNext?.id == entry.id ? prefetchTask : nil
         if plannedNext?.id != entry.id { clearNext() }
@@ -573,6 +595,7 @@ final class AudioPlayer: ObservableObject {
         offline?.currentFile = nil
         artworkTask?.cancel(); artworkTask = nil; artwork = nil; artworkID = UUID()
         current = nil; selectedID = nil; order = PlaybackOrder(); position = 0; duration = 0; restoredPosition = nil; pendingLoad = nil
+        refreshRemoteLikeCommand()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -743,6 +766,13 @@ final class AudioPlayer: ObservableObject {
 
     func bind(library: LibraryModel, offline: OfflineModel, preferences: AudioPreferences, equalizer: EqualizerModel? = nil) {
         self.offline = offline; self.preferences = preferences
+        if self.library !== library {
+            self.library = library
+            libraryReactionSubscription = library.objectWillChange
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.refreshRemoteLikeCommand() }
+        }
+        refreshRemoteLikeCommand()
         if equalizerModel !== equalizer {
             equalizerModel = equalizer
             equalizerSubscription = equalizer?.$settings.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateEqualizers() }
@@ -936,7 +966,15 @@ final class AudioPlayer: ObservableObject {
             self.updateNowPlaying()
         }
     }
+    private func refreshRemoteLikeCommand() {
+        let track = currentOriginal
+        let liked = track.map { track in library?.liked.contains(where: { $0.id == track.id }) == true } ?? false
+        let enabled = current != nil && !loading && library?.connected == true && library?.syncing == false
+            && track.map { library?.reactionBusy.contains($0.id) == false } == true
+        remoteLikeCommand?.update(track: track, accountID: library?.accountID, liked: liked, enabled: enabled)
+    }
     private func updateNowPlaying() {
+        refreshRemoteLikeCommand()
         guard let track = current else { return }
         var info: [String: Any] = [MPMediaItemPropertyTitle: track.title, MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyPlaybackDuration: duration, MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
