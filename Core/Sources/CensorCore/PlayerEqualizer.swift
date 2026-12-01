@@ -17,8 +17,8 @@ private enum PlayerEqualizerError: LocalizedError {
     }
 }
 
-// These are plain C-compatible callbacks. They never enter an actor, retain a
-// Swift object, allocate buffers, or acquire a lock on the render thread.
+// Render callbacks never enter an actor, retain a Swift object, allocate buffers,
+// or acquire a lock. Context allocation belongs only to tap initialization.
 private func equalizerTapInit(_ tap: MTAudioProcessingTap, _ clientInfo: UnsafeMutableRawPointer?, _ storage: UnsafeMutablePointer<UnsafeMutableRawPointer?>) {
     storage.pointee = FCKEQCreate()
 }
