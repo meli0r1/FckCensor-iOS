@@ -17,8 +17,10 @@ final class PlayerEqualizerTests: XCTestCase {
         text("RIFF"); uint32(UInt32(36 + frames * 2)); text("WAVEfmt "); uint32(16)
         uint16(1); uint16(1); uint32(44100); uint32(88200); uint16(2); uint16(16)
         text("data"); uint32(UInt32(frames * 2))
+        let toneStep: Double = 2.0 * Double.pi * 1000.0 / 44100.0
         for sample in 0..<frames {
-            let value = Int16(sin(Double(sample) * 2 * .pi * 1000 / 44100) * 5000)
+            let amplitude: Double = sin(Double(sample) * toneStep) * 5000.0
+            let value = Int16(amplitude)
             uint16(UInt16(bitPattern: value))
         }
         try data.write(to: url)
@@ -43,10 +45,12 @@ final class PlayerEqualizerTests: XCTestCase {
         text("RIFF"); uint32(UInt32(36 + frames * 2)); text("WAVEfmt "); uint32(16)
         uint16(1); uint16(1); uint32(UInt32(rate)); uint32(UInt32(rate * 2)); uint16(2); uint16(16)
         text("data"); uint32(UInt32(frames * 2))
+        let toneStep: Double = 2.0 * Double.pi * 80.0 / Double(rate)
         for frame in 0..<frames {
             // Audible bass, followed by a full second of silence to exercise the
             // render-side release/reset instead of merely checking tap attachment.
-            let value = frame < rate ? Int16(sin(Double(frame) * 2 * .pi * 80 / Double(rate)) * 16_000) : 0
+            let amplitude: Double = sin(Double(frame) * toneStep) * 16000.0
+            let value: Int16 = frame < rate ? Int16(amplitude) : 0
             uint16(UInt16(bitPattern: value))
         }
         try data.write(to: url)
