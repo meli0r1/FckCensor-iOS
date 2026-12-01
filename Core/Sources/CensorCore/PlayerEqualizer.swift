@@ -75,6 +75,7 @@ final class PlayerEqualizer {
         return PlaybackAudioLevels(energy: Double(values.energy), bass: Double(values.bass),
             beat: Double(values.beat), sequence: values.sequence)
     }
+    var audioMeterDiagnostics: FCKAudioMeterDiagnostics { FCKEQReadAudioMeterDiagnostics(state) }
     func reset() { FCKEQRequestReset(state) }
 
     static func attach(to item: AVPlayerItem, configuration: EQProcessingConfiguration) async throws -> PlayerEqualizer {

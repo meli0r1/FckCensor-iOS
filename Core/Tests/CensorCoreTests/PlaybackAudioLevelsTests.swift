@@ -125,6 +125,22 @@ final class PlaybackAudioLevelsTests: XCTestCase {
         XCTAssertEqual(meter.levels.beat, 0)
     }
 
+    func testLifetimeDiagnosticsOnlyCountRealBlocksAndSurviveReset() throws {
+        let meter = try Meter()
+        XCTAssertEqual(FCKEQReadAudioMeterDiagnostics(meter.state).processedBlocks, 0)
+        meter.render(sine())
+        let rendered = FCKEQReadAudioMeterDiagnostics(meter.state)
+        XCTAssertEqual(rendered.processedBlocks, 1)
+        XCTAssertGreaterThan(rendered.peakEnergy, 0.1)
+        XCTAssertGreaterThan(rendered.peakBass, 0.1)
+        FCKEQReset(meter.state)
+        XCTAssertEqual(meter.levels.energy, 0)
+        let reset = FCKEQReadAudioMeterDiagnostics(meter.state)
+        XCTAssertEqual(reset.processedBlocks, rendered.processedBlocks)
+        XCTAssertEqual(reset.peakEnergy, rendered.peakEnergy)
+        XCTAssertEqual(reset.peakBass, rendered.peakBass)
+    }
+
     func testPublicAnimationSnapshotSanitizesInvalidOrOutOfRangeValues() {
         let values = PlaybackAudioLevels(energy: .infinity, bass: -1, beat: 5, sequence: 42)
         XCTAssertEqual(values.energy, 0)

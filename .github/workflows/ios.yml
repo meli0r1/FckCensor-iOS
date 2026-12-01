@@ -33,6 +33,7 @@ jobs:
           path: |
             dist/FckCensor-unsigned.ipa
             dist/core-tests.log
+            dist/visual-tests.log
             dist/build-iphone.log
           if-no-files-found: warn
           retention-days: 14

@@ -50,6 +50,12 @@ if ! /usr/bin/xcrun swift test --package-path "$project_dir/Core" \
     fail "Проверки не прошли. Подробности сохранены в $output_dir/core-tests.log"
 fi
 
+printf 'Проверяем запуск и обновления карточки волны…\n'
+if ! /usr/bin/xcrun swift test --package-path "$project_dir" \
+    --scratch-path "$work_dir/visual-tests" 2>&1 | /usr/bin/tee "$output_dir/visual-tests.log"; then
+    fail "Проверки карточки не прошли. Подробности сохранены в $output_dir/visual-tests.log"
+fi
+
 printf 'Собираем F_ckCensor для iPhone. Телефон можно оставить отключённым.\n'
 if ! /usr/bin/xcrun xcodebuild \
     -quiet \

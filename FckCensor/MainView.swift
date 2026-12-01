@@ -127,7 +127,7 @@ struct MainView: View {
         Group {
             WaveHero(title: wave.selected.title, playing: player.waveTitle == wave.selected.title && player.playing,
                 busy: wave.starting, animated: scenePhase == .active && !reduceMotion && !showPlayer && !showAccount && !showWaveSettings && !showQueue,
-                viewportHeight: viewportHeight, player: player,
+                viewportHeight: viewportHeight, playbackActive: player.playing, player: player,
                 play: {
                     if player.waveTitle == wave.selected.title && player.current != nil { player.toggle() }
                     else { Task { await wave.start(player: player, library: library) } }
@@ -352,11 +352,6 @@ private struct SearchPlaceholders: View {
     }
 }
 
-private struct WaveHeroFramePreference: PreferenceKey {
-    static var defaultValue: CGRect { .zero }
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
-}
-
 @MainActor
 private struct WaveHero: View {
     let title: String
@@ -364,15 +359,16 @@ private struct WaveHero: View {
     let busy: Bool
     let animated: Bool
     let viewportHeight: CGFloat
+    let playbackActive: Bool
     let player: AudioPlayer
     let play: () -> Void
     let settings: () -> Void
-    @State private var visible = false
 
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color(red: 0.16, green: 0.07, blue: 0.26), Color(red: 0.08, green: 0.06, blue: 0.15), .black], startPoint: .topLeading, endPoint: .bottomTrailing)
-            WaveReactiveArtwork(player: player, enabled: animated && visible && player.playing)
+            WaveReactiveArtwork(enabled: animated && playbackActive, viewportHeight: viewportHeight,
+                readLevels: { player.audioReactiveLevels })
                 .padding(.bottom, 40).accessibilityHidden(true).allowsHitTesting(false)
             VStack(alignment: .leading, spacing: 14) {
                 HStack { Label("F_CKCENSOR", systemImage: "sparkles").font(.caption.weight(.bold)).tracking(2); Spacer(); Button(action: settings) { Image(systemName: "slider.horizontal.3").padding(10).background(.white.opacity(0.1), in: Circle()) }.accessibilityLabel("Настроить волну") }
@@ -385,15 +381,6 @@ private struct WaveHero: View {
                 }
             }.padding(22)
         }.frame(height: 330).clipShape(RoundedRectangle(cornerRadius: 28))
-            .background {
-                GeometryReader { geometry in
-                    Color.clear.preference(key: WaveHeroFramePreference.self, value: geometry.frame(in: .named("mainScrollViewport")))
-                }
-            }
-            .onPreferenceChange(WaveHeroFramePreference.self) { frame in
-                visible = frame.width > 0 && frame.maxY > 0 && frame.minY < viewportHeight
-            }
-            .onDisappear { visible = false }
     }
 }
 

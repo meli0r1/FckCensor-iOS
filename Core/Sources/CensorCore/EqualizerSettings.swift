@@ -63,28 +63,47 @@ struct EQProcessingConfiguration: Equatable, Sendable {
 }
 
 struct EqualizerSettings: Codable, Equatable, Sendable {
-    static let frequencies: [Double] = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
-    private static let globalBandIDs: [UUID] = (1...10).map { index in
-        let suffix = String(index)
+    static let frequencies: [Double] = [60, 250, 1000, 5000, 10000, 12000]
+    private static let legacyFrequencies: [Double] = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+    private static let globalBandIDs: [UUID] = frequencies.map { frequency in
+        let suffix = String(Int(frequency))
         return UUID(uuidString: "00000000-0000-0000-0000-" + String(repeating: "0", count: 12 - suffix.count) + suffix)!
     }
     var globalEnabled = false
-    var globalGains = [Double](repeating: 0, count: 10)
+    var globalGains = [Double](repeating: 0, count: EqualizerSettings.frequencies.count)
     var tracks: [String: EQTrackProfile] = [:]
 
     func normalized() -> EqualizerSettings {
         var next = self
-        next.globalGains = (0..<10).map { EQLimits.clamp(globalGains.indices.contains($0) ? globalGains[$0] : 0, -12...12, fallback: 0) }
+        next.globalGains = Self.normalizedGlobalGains(globalGains)
         next.tracks = Dictionary(uniqueKeysWithValues: tracks.filter { !$0.key.isEmpty && $0.key.count <= 200 }.prefix(10000).map { ($0.key, $0.value.normalized()) })
         return next
+    }
+
+    static func normalizedGlobalGains(_ gains: [Double]) -> [Double] {
+        let safe = gains.map { EQLimits.clamp($0, -12...12, fallback: 0) }
+        guard gains.count == legacyFrequencies.count else {
+            return frequencies.indices.map { safe.indices.contains($0) ? safe[$0] : 0 }
+        }
+        // Versions through 0.7.0 stored ten graphic bands without frequency
+        // metadata. Preserve their curve at the new centers instead of simply
+        // assigning the first six gains to unrelated frequencies.
+        return frequencies.map { frequency in
+            guard let upper = legacyFrequencies.firstIndex(where: { $0 >= frequency }) else { return safe.last ?? 0 }
+            guard upper > 0 else { return safe[0] }
+            let lower = upper - 1
+            let fraction = log(frequency / legacyFrequencies[lower]) / log(legacyFrequencies[upper] / legacyFrequencies[lower])
+            return safe[lower] + (safe[upper] - safe[lower]) * fraction
+        }
     }
 
     func configuration(for trackID: String, sampleRate: Double = 48000) -> EQProcessingConfiguration {
         var bands: [EQBand] = []
         if globalEnabled {
+            let gains = Self.normalizedGlobalGains(globalGains)
             bands = Self.frequencies.enumerated().map { index, frequency in
                 EQBand(id: Self.globalBandIDs[index],
-                    frequency: frequency, gain: globalGains.indices.contains(index) ? globalGains[index] : 0, q: 1.4).normalized()
+                    frequency: frequency, gain: gains[index], q: 1.4).normalized()
             }
         }
         let track = tracks[trackID]?.normalized() ?? EQTrackProfile()
@@ -102,10 +121,10 @@ enum EQPreset: String, CaseIterable, Identifiable {
     }
     var gains: [Double] {
         switch self {
-        case .flat: return [Double](repeating: 0, count: 10)
-        case .bass: return [6, 4, 2, 0, -1, -1, 0, 1, 2, 2]
-        case .vocal: return [-2, -1, 0, 1, 3, 4, 3, 1, 0, -1]
-        case .clear: return [0, 0, -1, -2, 0, 2, 3, 3, 2, 1]
+        case .flat: return [Double](repeating: 0, count: EqualizerSettings.frequencies.count)
+        case .bass: return [5, 0, -1, 1, 2, 2]
+        case .vocal: return [-1, 1, 4, 1, 0, -1]
+        case .clear: return [0, -2, 2, 3, 2, 1]
         }
     }
 }

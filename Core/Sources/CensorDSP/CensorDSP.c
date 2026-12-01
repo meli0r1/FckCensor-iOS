@@ -26,6 +26,7 @@ typedef struct {
     _Atomic uint32_t resetRequested, formatStatus;
     _Atomic uint32_t words[PARAM_WORDS];
     _Atomic uint32_t meterVersion, meterWords[3];
+    _Atomic uint32_t meterProcessedBlocks, meterPeakEnergy, meterPeakBass;
     uint32_t seenVersion, count, controlRemaining, channels;
     double sampleRate, wet, targetWet, gain, targetGain, smoothing;
     bool nonInterleaved, supported;
@@ -38,6 +39,7 @@ typedef struct {
     double meterPowerAttack, meterPowerRelease, meterBassAttack, meterBassRelease;
     double meterBaselineCoefficient, meterBeatDecay;
     double meterPower, meterBassPower, meterBaseline, meterBeat, meterSinceBeat;
+    double meterBlockPeakPower, meterBlockPeakBassPower;
     bool meterOnsetArmed;
 } EQState;
 
@@ -118,6 +120,8 @@ void *FCKEQCreate(void) {
     atomic_init(&s->version, 0);
     atomic_init(&s->resetRequested, 0); atomic_init(&s->formatStatus, 0);
     atomic_init(&s->meterVersion, 0);
+    atomic_init(&s->meterProcessedBlocks, 0);
+    atomic_init(&s->meterPeakEnergy, 0); atomic_init(&s->meterPeakBass, 0);
     for (uint32_t i = 0; i < 3; i++) atomic_init(&s->meterWords[i], 0);
     for (uint32_t i = 0; i < PARAM_WORDS; i++) atomic_init(&s->words[i], 0);
     /* A platform unable to provide lock-free 32-bit atomics cannot safely render. */
@@ -163,6 +167,23 @@ FCKAudioLevels FCKEQReadAudioLevels(void *state) {
     result.sequence = version / 2;
     return result;
 }
+static void recordMeterBlock(EQState *s) {
+    float energy = (float)bounded(sqrt(fmax(0, s->meterBlockPeakPower)) * 2, 0, 1, 0);
+    float bass = (float)bounded(sqrt(fmax(0, s->meterBlockPeakBassPower)) * 3, 0, 1, 0);
+    float previousEnergy = scalar(atomic_load_explicit(&s->meterPeakEnergy, memory_order_relaxed));
+    float previousBass = scalar(atomic_load_explicit(&s->meterPeakBass, memory_order_relaxed));
+    if (energy > previousEnergy) atomic_store_explicit(&s->meterPeakEnergy, bits(energy), memory_order_relaxed);
+    if (bass > previousBass) atomic_store_explicit(&s->meterPeakBass, bits(bass), memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->meterProcessedBlocks, 1, memory_order_release);
+    s->meterBlockPeakPower = s->meterBlockPeakBassPower = 0;
+}
+FCKAudioMeterDiagnostics FCKEQReadAudioMeterDiagnostics(void *state) {
+    FCKAudioMeterDiagnostics result = {0}; EQState *s = state; if (!s) return result;
+    result.processedBlocks = atomic_load_explicit(&s->meterProcessedBlocks, memory_order_acquire);
+    result.peakEnergy = scalar(atomic_load_explicit(&s->meterPeakEnergy, memory_order_relaxed));
+    result.peakBass = scalar(atomic_load_explicit(&s->meterPeakBass, memory_order_relaxed));
+    return result;
+}
 static void meterFrame(EQState *s, float * const *buffers, uint32_t channels, uint32_t stride, uint32_t frame) {
     double power = 0, bassPower = 0;
     for (uint32_t ch = 0; ch < channels; ch++) {
@@ -186,6 +207,8 @@ static void meterFrame(EQState *s, float * const *buffers, uint32_t channels, ui
     if (s->meterPower < 1e-20) s->meterPower = 0;
     if (s->meterBassPower < 1e-20) s->meterBassPower = 0;
     if (s->meterBaseline < 1e-20) s->meterBaseline = 0;
+    s->meterBlockPeakPower = fmax(s->meterBlockPeakPower, s->meterPower);
+    s->meterBlockPeakBassPower = fmax(s->meterBlockPeakBassPower, s->meterBassPower);
     double novelty = bounded((s->meterBassPower - 1.5 * s->meterBaseline) / (s->meterBaseline + 1e-5), 0, 1, 0);
     s->meterBeat *= s->meterBeatDecay;
     if (s->meterBeat < 1e-6) s->meterBeat = 0;
@@ -209,6 +232,7 @@ void FCKEQReset(void *state) {
     memset(s->meterLowFirst, 0, sizeof s->meterLowFirst);
     memset(s->meterLowSecond, 0, sizeof s->meterLowSecond);
     s->meterPower = s->meterBassPower = s->meterBaseline = s->meterBeat = 0;
+    s->meterBlockPeakPower = s->meterBlockPeakBassPower = 0;
     s->meterSinceBeat = 1; s->meterOnsetArmed = true;
     publishMeter(s);
 }
@@ -323,14 +347,14 @@ void FCKEQProcessInterleaved(void *state, float *samples, uint32_t frames, uint3
     float *buffers[FCKEQ_MAX_CHANNELS];
     for (uint32_t ch = 0; ch < channels; ch++) buffers[ch] = samples + ch;
     for (uint32_t frame = 0; frame < frames; frame++) processFrame(s, buffers, channels, channels, frame);
-    if (frames) publishMeter(s);
+    if (frames) { publishMeter(s); recordMeterBlock(s); }
 }
 void FCKEQProcessPlanar(void *state, float * const *buffers, uint32_t frames, uint32_t channels) {
     EQState *s = state;
     if (!s || !buffers || channels < 1 || channels > FCKEQ_MAX_CHANNELS) return;
     for (uint32_t ch = 0; ch < channels; ch++) if (!buffers[ch]) return;
     for (uint32_t frame = 0; frame < frames; frame++) processFrame(s, buffers, channels, 1, frame);
-    if (frames) publishMeter(s);
+    if (frames) { publishMeter(s); recordMeterBlock(s); }
 }
 void FCKEQSetPCMFormat(void *state, double sampleRate, uint32_t channels, bool nonInterleaved, bool supported) {
     EQState *s = state; if (!s) return;

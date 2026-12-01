@@ -26,11 +26,11 @@ final class EqualizerSettingsTests: XCTestCase {
         XCTAssertLessThan(EQResponse.decibels(at: 16000, band: EQBand(type: .lowPass, frequency: 1000, q: 0.707)), -40)
     }
     func testCompositionUsesSharedGlobalAndOnlySelectedTrackProfile() throws {
-        var settings = EqualizerSettings(); settings.globalEnabled = true; settings.globalGains[5] = 3
+        var settings = EqualizerSettings(); settings.globalEnabled = true; settings.globalGains[2] = 3
         settings.tracks["one"] = EQTrackProfile(enabled: true, bands: [EQBand(frequency: 1000, gain: -6)])
         settings.tracks["two"] = EQTrackProfile(enabled: false, bands: [EQBand(frequency: 1000, gain: 9)])
-        XCTAssertEqual(settings.configuration(for: "one").bands.count, 11)
-        XCTAssertEqual(settings.configuration(for: "two").bands.count, 10)
+        XCTAssertEqual(settings.configuration(for: "one").bands.count, 7)
+        XCTAssertEqual(settings.configuration(for: "two").bands.count, 6)
         XCTAssertEqual(EQResponse.decibels(at: 1000, bands: settings.configuration(for: "one").bands), -3, accuracy: 0.001)
         let decoded = try JSONDecoder().decode(EqualizerSettings.self, from: JSONEncoder().encode(settings))
         XCTAssertEqual(decoded, settings)
@@ -50,7 +50,50 @@ final class EqualizerSettingsTests: XCTestCase {
         XCTAssertEqual(profile.bands.count, 8)
         XCTAssertEqual(Set(profile.bands.map(\.id)).count, 8)
         var settings = EqualizerSettings(); settings.globalGains = [99, .nan]
-        XCTAssertEqual(settings.normalized().globalGains, [12, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        XCTAssertEqual(settings.normalized().globalGains, [12, 0, 0, 0, 0, 0])
+    }
+    func testSixGlobalCentersPresetsAndStableBandIdentity() {
+        let centers: [Double] = [60, 250, 1000, 5000, 10000, 12000]
+        XCTAssertEqual(EqualizerSettings.frequencies, centers)
+        XCTAssertEqual(EqualizerSettings().globalGains.count, 6)
+        for preset in EQPreset.allCases {
+            XCTAssertEqual(preset.gains.count, 6)
+            var settings = EqualizerSettings(); settings.globalEnabled = true; settings.globalGains = preset.gains
+            let configuration = settings.configuration(for: "song")
+            XCTAssertEqual(configuration.bands.map(\.frequency), centers)
+            XCTAssertEqual(configuration.bands.map(\.gain), preset.gains)
+            XCTAssertEqual(Set(configuration.bands.map(\.id)).count, 6)
+            XCTAssertEqual(configuration.bands.map(\.id), settings.configuration(for: "another").bands.map(\.id))
+        }
+    }
+    func testLegacyTenBandJSONMigratesByLogFrequencyAndPreservesTrackProfile() throws {
+        var legacy = EqualizerSettings()
+        legacy.globalEnabled = true
+        legacy.globalGains = [-6, -4, -2, 0, 2, 4, 6, 8, 10, 12]
+        legacy.tracks["song"] = EQTrackProfile(enabled: true, bands: [EQBand(frequency: 777, gain: -3, q: 2, dynamic: true)])
+        let data = try JSONEncoder().encode(legacy)
+        let decoded = try JSONDecoder().decode(EqualizerSettings.self, from: data)
+        let migrated = decoded.normalized()
+        let expected = [-4 + 2 * log2(60.0 / 63), 0, 4, 8 + 2 * log2(5000.0 / 4000),
+            10 + 2 * log2(10000.0 / 8000), 10 + 2 * log2(12000.0 / 8000)]
+        XCTAssertEqual(migrated.globalGains.count, 6)
+        for (actual, expected) in zip(migrated.globalGains, expected) { XCTAssertEqual(actual, expected, accuracy: 0.000001) }
+        XCTAssertTrue(migrated.globalEnabled)
+        XCTAssertEqual(migrated.tracks, legacy.tracks)
+        XCTAssertEqual(migrated.normalized(), migrated)
+        // Playback is safe even if a decoded legacy object has not yet been normalized by storage.
+        XCTAssertEqual(decoded.configuration(for: "song"), migrated.configuration(for: "song"))
+        let roundTrip = try JSONDecoder().decode(EqualizerSettings.self, from: JSONEncoder().encode(migrated)).normalized()
+        XCTAssertEqual(roundTrip, migrated)
+    }
+    func testSavedSixBandGainsRemainUnchangedAndCorruptLegacyValuesStayBounded() {
+        var settings = EqualizerSettings(); settings.globalGains = [1, -2, 3, -4, 5, -6]
+        XCTAssertEqual(settings.normalized().globalGains, settings.globalGains)
+        settings.globalGains = [99, .nan, -.infinity, -99, 50, 0, 2, 4, .infinity, 99]
+        let fixed = settings.normalized()
+        XCTAssertEqual(fixed.globalGains.count, 6)
+        XCTAssertTrue(fixed.globalGains.allSatisfy { $0.isFinite && (-12...12).contains($0) })
+        XCTAssertEqual(fixed.normalized(), fixed)
     }
     func testHeadroomFollowsSummedCurveInsteadOfAddingEveryBoost() {
         let bands = [EQBand(frequency: 100, gain: 6, q: 2), EQBand(frequency: 8000, gain: 6, q: 2)]

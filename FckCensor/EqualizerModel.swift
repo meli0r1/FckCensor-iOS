@@ -33,11 +33,11 @@ final class EqualizerModel: ObservableObject {
     func profile(for trackID: String) -> EQTrackProfile { settings.tracks[trackID] ?? EQTrackProfile() }
     func setGlobalEnabled(_ enabled: Bool) { var next = settings; next.globalEnabled = enabled; commit(next, global: true) }
     func setGlobalGain(_ gain: Double, at index: Int) {
-        guard (0..<10).contains(index) else { return }
+        guard EqualizerSettings.frequencies.indices.contains(index) else { return }
         var next = settings; next.globalGains[index] = EQLimits.clamp(gain, -12...12, fallback: 0); commit(next, global: true)
     }
     func setPreset(_ preset: EQPreset) { var next = settings; next.globalEnabled = true; next.globalGains = preset.gains; commit(next, global: true) }
-    func resetGlobal() { var next = settings; next.globalGains = [Double](repeating: 0, count: 10); commit(next, global: true) }
+    func resetGlobal() { var next = settings; next.globalGains = [Double](repeating: 0, count: EqualizerSettings.frequencies.count); commit(next, global: true) }
     func setTrackEnabled(_ enabled: Bool, trackID: String) { var profile = profile(for: trackID); profile.enabled = enabled; setProfile(profile, trackID: trackID) }
     @discardableResult
     func addBand(trackID: String, frequency: Double = 1000, gain: Double = 0) -> UUID? {

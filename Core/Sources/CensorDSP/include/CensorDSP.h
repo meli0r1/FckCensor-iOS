@@ -25,6 +25,14 @@ typedef struct FCKAudioLevels {
     uint32_t sequence;
 } FCKAudioLevels;
 
+/* Lifetime-only counters for checking the complete AVFoundation render path.
+   Reset/unprepare clear current levels but deliberately preserve these peaks. */
+typedef struct FCKAudioMeterDiagnostics {
+    uint32_t processedBlocks;
+    float peakEnergy;
+    float peakBass;
+} FCKAudioMeterDiagnostics;
+
 typedef struct FCKEQBand {
     int32_t type;
     float frequency;
@@ -50,6 +58,7 @@ void FCKEQReset(void *state);
 void FCKEQRequestReset(void *state);
 bool FCKEQIsUnsupported(void *state);
 FCKAudioLevels FCKEQReadAudioLevels(void *state);
+FCKAudioMeterDiagnostics FCKEQReadAudioMeterDiagnostics(void *state);
 void FCKEQProcessInterleaved(void *state, float *samples, uint32_t frames, uint32_t channels);
 void FCKEQProcessPlanar(void *state, float * const *buffers, uint32_t frames, uint32_t channels);
 

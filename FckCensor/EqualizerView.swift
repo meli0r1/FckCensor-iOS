@@ -68,20 +68,21 @@ struct EqualizerView: View {
                     }
                 }
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(Array(EqualizerSettings.frequencies.enumerated()), id: \.offset) { index, frequency in
-                        VStack(spacing: 10) {
-                            Text(String(format: "%+.1f", equalizer.settings.globalGains[index])).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            Slider(value: Binding(get: { equalizer.settings.globalGains[index] }, set: { equalizer.setGlobalGain($0, at: index) }), in: -12...12)
-                                .frame(width: 170, height: 28).rotationEffect(.degrees(-90)).frame(width: 28, height: 170)
-                                .accessibilityLabel("\(EQText.frequency(frequency)), усиление")
-                                .accessibilityValue("\(String(format: "%.1f", equalizer.settings.globalGains[index])) децибел")
-                            Text(EQText.shortFrequency(frequency)).font(.caption.monospacedDigit())
-                        }.frame(width: 43)
-                    }
-                }.padding(.horizontal, 4).padding(.vertical, 12)
-            }.padding(10).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
+            HStack(spacing: 0) {
+                ForEach(Array(EqualizerSettings.frequencies.enumerated()), id: \.offset) { index, frequency in
+                    VStack(spacing: 10) {
+                        Text(String(format: "%+.1f", equalizer.settings.globalGains[index])).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.65)
+                        Slider(value: Binding(get: { equalizer.settings.globalGains[index] }, set: { equalizer.setGlobalGain($0, at: index) }), in: -12...12)
+                            .frame(width: 170, height: 28).rotationEffect(.degrees(-90)).frame(width: 28, height: 170)
+                            .accessibilityLabel("\(EQText.frequency(frequency)), усиление")
+                            .accessibilityValue("\(String(format: "%.1f", equalizer.settings.globalGains[index])) децибел")
+                        Text(EQText.shortFrequency(frequency)).font(.caption.monospacedDigit())
+                            .lineLimit(1).minimumScaleFactor(0.65)
+                    }.frame(maxWidth: .infinity)
+                }
+            }.padding(.horizontal, 4).padding(.vertical, 12)
+                .padding(10).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
             HStack {
                 Text("−12 дБ … +12 дБ").font(.caption).foregroundStyle(.secondary)
                 Spacer()

@@ -1,6 +1,9 @@
 import SwiftUI
+#if canImport(CensorCore)
+import CensorCore
+#endif
 
-private struct WaveVisualFrame: Equatable {
+struct WaveVisualFrame: Equatable {
     var energy = 0.0
     var bass = 0.0
     var beat = 0.0
@@ -19,7 +22,7 @@ private final class WaveAudioReactivity: ObservableObject {
         frame = WaveVisualFrame(phase: frame.phase)
     }
 
-    func run(player: AudioPlayer) async {
+    func run(readLevels: @MainActor () -> PlaybackAudioLevels) async {
         let session = UUID()
         generation = session
         var previousTick = ProcessInfo.processInfo.systemUptime
@@ -33,7 +36,7 @@ private final class WaveAudioReactivity: ObservableObject {
             let now = ProcessInfo.processInfo.systemUptime
             let delta = min(0.08, max(0.001, now - previousTick))
             previousTick = now
-            let sample = player.audioReactiveLevels
+            let sample = readLevels()
             // Sequence zero also means the bounded, lock-free read overlapped
             // a writer. Preserve the last coherent snapshot without refreshing
             // its age, instead of treating that retry result as fresh silence.
@@ -71,18 +74,35 @@ private final class WaveAudioReactivity: ObservableObject {
 
 @MainActor
 struct WaveReactiveArtwork: View {
-    let player: AudioPlayer
     let enabled: Bool
+    let viewportHeight: CGFloat
+    let readLevels: @MainActor () -> PlaybackAudioLevels
+    // Used by the rendering regression tests; ordinary artwork has no observer.
+    let onRender: ((WaveVisualFrame) -> Void)?
     @StateObject private var reactivity = WaveAudioReactivity()
+    @State private var visible = true
+
+    init(enabled: Bool, viewportHeight: CGFloat,
+        readLevels: @escaping @MainActor () -> PlaybackAudioLevels,
+        onRender: ((WaveVisualFrame) -> Void)? = nil) {
+        self.enabled = enabled
+        self.viewportHeight = viewportHeight
+        self.readLevels = readLevels
+        self.onRender = onRender
+    }
 
     var body: some View {
         let frame = reactivity.frame
+        let observer = onRender
+        let sampling = enabled && visible
         return Canvas { context, size in
             WaveArtworkRenderer.drawHalo(context: &context, size: size, frame: frame)
             WaveArtworkRenderer.drawWaves(context: &context, size: size, frame: frame)
+            observer?(frame)
         }
-        .task(id: enabled) {
-            if enabled { await reactivity.run(player: player) }
+        .modifier(WaveViewportVisibility(viewportHeight: viewportHeight) { visible = $0 })
+        .task(id: sampling) {
+            if sampling { await reactivity.run(readLevels: readLevels) }
             else { reactivity.stop() }
         }
     }
