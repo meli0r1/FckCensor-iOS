@@ -34,6 +34,7 @@ struct AccountView: View {
     @State private var checking = false
     @State private var diagnostics: String?
     @State private var showEqualizer = false
+    @State private var copiedPlaybackReport = false
     @AppStorage("hapticFeedback") private var haptics = true
     var body: some View {
         NavigationStack {
@@ -85,6 +86,14 @@ struct AccountView: View {
                     }
                 } header: { Text("Проверка подключения") } footer: {
                     Text("Проверяет API и доступность одного аудиофайла без воспроизведения. Результат не содержит токен, адрес аккаунта или подписанные ссылки.")
+                }
+                Section {
+                    Button(copiedPlaybackReport ? "Журнал звука скопирован" : "Скопировать журнал звука") {
+                        UIPasteboard.general.string = player.playbackDiagnostics()
+                        copiedPlaybackReport = true
+                    }
+                } header: { Text("Проверка воспроизведения") } footer: {
+                    Text("Если звук прервался, скопируй журнал сразу после сбоя. Он содержит только события воспроизведения и тип подключения наушников, без токена и названий песен. Журнал хранится в памяти до закрытия приложения.")
                 }
                 Section { Text("F_ckCensor iOS \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") · предварительная версия\nПерсональная волна и каталог Яндекс Музыки с автоматическим выбором аудиозамен.").font(.footnote).foregroundStyle(.secondary) }
             }.navigationTitle("Подключение").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }

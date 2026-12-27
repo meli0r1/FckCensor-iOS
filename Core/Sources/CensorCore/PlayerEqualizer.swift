@@ -40,7 +40,7 @@ private func equalizerTapPrepare(_ tap: MTAudioProcessingTap, _ maximumFrames: C
 }
 
 private func equalizerTapUnprepare(_ tap: MTAudioProcessingTap) {
-    FCKEQReset(MTAudioProcessingTapGetStorage(tap))
+    FCKEQUnprepare(MTAudioProcessingTapGetStorage(tap))
 }
 
 private func equalizerTapProcess(_ tap: MTAudioProcessingTap, _ requestedFrames: CMItemCount,
@@ -48,12 +48,13 @@ private func equalizerTapProcess(_ tap: MTAudioProcessingTap, _ requestedFrames:
     _ providedFrames: UnsafeMutablePointer<CMItemCount>, _ outputFlags: UnsafeMutablePointer<MTAudioProcessingTapFlags>) {
     providedFrames.pointee = 0
     outputFlags.pointee = flags
+    let state = MTAudioProcessingTapGetStorage(tap)
     let status = MTAudioProcessingTapGetSourceAudio(tap, requestedFrames, bufferList, outputFlags, nil, providedFrames)
+    if status != noErr { FCKEQRecordSourceError(state, status) }
     guard status == noErr, providedFrames.pointee >= 0, providedFrames.pointee <= CMItemCount(UInt32.max) else {
         providedFrames.pointee = 0; outputFlags.pointee = 0; return
     }
     guard providedFrames.pointee > 0 else { return }
-    let state = MTAudioProcessingTapGetStorage(tap)
     if outputFlags.pointee & kMTAudioProcessingTapFlag_StartOfStream != 0 { FCKEQReset(state) }
     FCKEQProcessAudioBufferList(state, UnsafeMutableRawPointer(bufferList), UInt32(providedFrames.pointee))
 }

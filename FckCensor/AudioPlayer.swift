@@ -1,6 +1,7 @@
 import AVFoundation
 import MediaPlayer
 import Combine
+import UIKit
 
 @MainActor
 final class AudioPlayer: ObservableObject {
@@ -114,6 +115,8 @@ final class AudioPlayer: ObservableObject {
     }
 
     private var artwork: MPMediaItemArtwork?
+    private var playbackEvents: [String] = []
+    private var timeControlObservation: NSKeyValueObservation?
     private var artworkTask: Task<Void, Never>?
     private var artworkID = UUID()
     private var radioStation: WaveStation?
@@ -135,25 +138,39 @@ final class AudioPlayer: ObservableObject {
                 guard let self = self, item === self.player.currentItem else { return }
                 self.reportRadioEnd("trackFinished")
                 if self.sleepAtEnd { self.cancelSleepTimer(); self.pause(); return }
-                if self.repeatMode == 2 { self.seek(0); self.resume() } else { self.next(automatic: true) }
+                if self.repeatMode == 2 { self.seek(0); self.resume(userInitiated: false) } else { self.next(automatic: true) }
             }
         })
         notifications.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+            let suspended = note.userInfo?[AVAudioSessionInterruptionWasSuspendedKey] as? Bool ?? false
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
+                self.recordPlaybackEvent("interruption type=\(type.map(String.init) ?? "?") options=\(options) reason=\(reason.map(String.init) ?? "?") suspended=\(suspended)")
                 if type == AVAudioSession.InterruptionType.began.rawValue {
                     self.interruption.begin(entry: self.selectedID, intendedToPlay: self.playing || self.loading)
                     self.pause(preserveInterruptionResume: true)
                 } else if type == AVAudioSession.InterruptionType.ended.rawValue {
-                    if self.interruption.end(shouldResume: AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume), selectedEntry: self.selectedID) { self.resume() }
+                    if self.interruption.end(shouldResume: AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume), selectedEntry: self.selectedID) { self.resume(userInitiated: false) }
                 }
             }
         })
         notifications.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-            Task { @MainActor [weak self] in if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self?.pause() } }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.recordPlaybackEvent("route change reason=\(reason.map(String.init) ?? "?")")
+                if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self.pause() }
+            }
+        })
+        notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: nil, queue: .main) { [weak self] note in
+            guard let item = note.object as? AVPlayerItem else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self, item === self.player.currentItem else { return }
+                self.recordPlaybackEvent("playback stalled")
+            }
         })
         let commands = MPRemoteCommandCenter.shared()
         commands.playCommand.addTarget { [weak self] _ in Task { @MainActor [weak self] in self?.resume() }; return .success }
@@ -178,17 +195,17 @@ final class AudioPlayer: ObservableObject {
         cancelWaveRequest(); transitionDirection = 1
         leaveRadio()
         order.start(tracks.map { .replacement($0) }, at: track.id, shuffled: shuffle)
-        if let entry = order.current { load(entry) }
+        if let entry = order.current { load(entry, userInitiated: true) }
     }
     func playLiked(_ track: YandexTrack, tracks: [YandexTrack], library: LibraryModel, at index: Int? = nil) {
         cancelWaveRequest(); transitionDirection = 1
         leaveRadio()
         self.library = library
         order.start(tracks.map { .yandex($0) }, at: track.id, shuffled: shuffle, selectedIndex: index)
-        if let entry = order.current { load(entry) }
+        if let entry = order.current { load(entry, userInitiated: true) }
     }
 
-    func playWave(_ batch: WaveBatch, station: WaveStation, library: LibraryModel) {
+    func playWave(_ batch: WaveBatch, station: WaveStation, library: LibraryModel, userInitiated: Bool = true) {
         stop(preserveSleepTimer: true)
         self.library = library
         radioStation = station; waveTitle = station.title; waveNotice = nil
@@ -197,7 +214,7 @@ final class AudioPlayer: ObservableObject {
         order.start(tracks.map { .yandex($0) }, at: tracks.first?.id ?? "")
         shuffle = false; repeatMode = 0
         sendRadioFeedback(type: "radioStarted", track: nil, batch: batch.id)
-        if let entry = order.current { load(entry) }
+        if let entry = order.current { load(entry, userInitiated: userInitiated) }
         else { message = "Волна пока не вернула подходящие треки. Попробуй включить её ещё раз." }
     }
 
@@ -263,7 +280,7 @@ final class AudioPlayer: ObservableObject {
         return Prepared(entry: entry, track: track, source: source, item: item, replaced: replaced, requestedQuality: quality, equalizer: processor)
     }
 
-    private func load(_ entry: Entry, resumeAt: Double = 0) {
+    private func load(_ entry: Entry, resumeAt: Double = 0, userInitiated: Bool = false) {
         cancelContinuation()
         pendingLoad = (entry, resumeAt); activationID = UUID()
         loadingTask?.cancel()
@@ -273,7 +290,11 @@ final class AudioPlayer: ObservableObject {
         loading = true
         selectedID = entry.id
         refreshRemoteLikeCommand()
-        if interruption.isInterrupted { loading = false; interruption.requestPlay(entry: entry.id); return }
+        if interruption.isInterrupted {
+            guard userInitiated else { loading = false; return }
+            interruption.requestPlay(entry: entry.id, userInitiated: userInitiated)
+            guard recoverInterruptedSession() else { loading = false; return }
+        }
         let pendingPrefetch = plannedNext?.id == entry.id ? prefetchTask : nil
         if plannedNext?.id != entry.id { clearNext() }
         loadingTask = Task { [weak self] in
@@ -321,6 +342,7 @@ final class AudioPlayer: ObservableObject {
             outgoingEqualizer = currentEqualizer; outgoingEqualizerTrackID = current?.id
         }
         player = warmPlayer ?? AVPlayer(playerItem: prepared.item)
+        observeTimeControl()
         player.automaticallyWaitsToMinimizeStalling = true
         player.volume = fade ? 0 : 1
         currentSource = prepared.source
@@ -352,11 +374,11 @@ final class AudioPlayer: ObservableObject {
             startingPlayer.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak startingPlayer] _ in
                 Task { @MainActor [weak self, weak startingPlayer] in
                     guard let self = self, let startingPlayer = startingPlayer, self.player === startingPlayer, self.activationID == startID else { return }
-                    self.loading = false; self.resume(); self.planNext(); self.saveSession()
+                    self.loading = false; self.resume(userInitiated: false); self.planNext(); self.saveSession()
                 }
             }
         } else {
-            resume()
+            resume(userInitiated: false)
             if fade { runFade() } else { planNext() }
             saveSession()
         }
@@ -557,23 +579,58 @@ final class AudioPlayer: ObservableObject {
         player.volume = 1
     }
 
-    func resume() {
-        if interruption.isInterrupted { interruption.requestPlay(entry: selectedID); return }
+    private func activateAudioSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        if session.category != .playback || session.mode != .default || !session.categoryOptions.isEmpty {
+            try session.setCategory(.playback, mode: .default)
+        }
+        try session.setActive(true)
+    }
+
+    private func recoverInterruptedSession() -> Bool {
+        do {
+            // A begin notification is not guaranteed to have a matching end.
+            // Only explicit user intent may probe activation before that end.
+            try activateAudioSession()
+            interruption.explicitActivationSucceeded()
+            recordPlaybackEvent("explicit session recovery succeeded")
+            return true
+        } catch {
+            let value = error as NSError
+            recordPlaybackEvent("explicit session recovery failed \(value.domain)/\(value.code)")
+            message = "Не удалось возобновить звук: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func resume(userInitiated: Bool = true) {
+        recordPlaybackEvent("play request explicit=\(userInitiated)")
         guard !loading else { return }
         if let deadline = sleepDeadline, deadline <= Date() { cancelSleepTimer(); pause(); return }
-        if let pending = pendingLoad { load(pending.item, resumeAt: pending.time); return }
+        var recoveredSession = false
+        if interruption.isInterrupted {
+            guard userInitiated, current != nil || pendingLoad != nil else { return }
+            interruption.requestPlay(entry: selectedID, userInitiated: userInitiated)
+            guard recoverInterruptedSession() else { return }
+            recoveredSession = true
+        }
+        if let pending = pendingLoad { load(pending.item, resumeAt: pending.time, userInitiated: userInitiated); return }
         guard current != nil else { return }
-        if let position = restoredPosition, let entry = currentEntry { load(entry, resumeAt: position); return }
-        if needsQualityReload { needsQualityReload = false; reloadVersion(); return }
-        if player.currentItem == nil, let entry = currentEntry { load(entry, resumeAt: position); return }
+        if let position = restoredPosition, let entry = currentEntry { load(entry, resumeAt: position, userInitiated: userInitiated); return }
+        if needsQualityReload { needsQualityReload = false; reloadVersion(userInitiated: userInitiated); return }
+        if player.currentItem == nil, let entry = currentEntry { load(entry, resumeAt: position, userInitiated: userInitiated); return }
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            try AVAudioSession.sharedInstance().setActive(true)
+            if !recoveredSession { try activateAudioSession() }
             player.play(); playing = true; updateNowPlaying()
             if plannedNext == nil { planNext() }
-        } catch { message = error.localizedDescription }
+        } catch {
+            let value = error as NSError
+            recordPlaybackEvent("session activation failed \(value.domain)/\(value.code)")
+            message = error.localizedDescription
+        }
     }
     func pause(preserveInterruptionResume: Bool = false) {
+        recordPlaybackEvent("pause preserveResume=\(preserveInterruptionResume)")
         if !preserveInterruptionResume { interruption.cancelResume() }
         cancelContinuation()
         cancelWaveRequest()
@@ -588,6 +645,7 @@ final class AudioPlayer: ObservableObject {
         pause(); clearNext()
         leaveRadio()
         observation = nil
+        timeControlObservation = nil
         if let clock = clock { clock.player.removeTimeObserver(clock.token); self.clock = nil }
         player.replaceCurrentItem(with: nil); currentSource?.cancel(); currentSource = nil; currentEntry = nil
         currentEqualizer = nil; equalizerNotice = nil
@@ -617,9 +675,9 @@ final class AudioPlayer: ObservableObject {
         if !automatic { reportRadioEnd("skip") }
         if loading, let selectedID = selectedID, selectedID != currentEntry?.id,
            let entry = order.next(repeatMode: repeatMode, manual: true, after: selectedID) {
-            load(entry); return
+            load(entry, userInitiated: !automatic); return
         }
-        if let entry = plannedNext ?? chooseNext(manual: !automatic) { load(entry) }
+        if let entry = plannedNext ?? chooseNext(manual: !automatic) { load(entry, userInitiated: !automatic) }
         else if radioStation != nil {
             loading = true
             refillRadio(force: true)
@@ -629,10 +687,10 @@ final class AudioPlayer: ObservableObject {
                 await pending?.value
                 guard let self = self, !Task.isCancelled else { return }
                 self.loading = false
-                if let entry = self.chooseNext() { self.load(entry) }
+                if let entry = self.chooseNext() { self.load(entry, userInitiated: !automatic) }
                 else { self.message = self.waveNotice ?? "Волна пока не вернула следующий трек. Попробуйте включить её заново."; self.pause() }
             }
-        } else if canContinue { continueWithWave() }
+        } else if canContinue { continueWithWave(userInitiated: !automatic) }
         else { pause() }
     }
     func previous() {
@@ -644,7 +702,7 @@ final class AudioPlayer: ObservableObject {
         cancelWaveRequest(); transitionDirection = -1
         guard let entry = order.previous(before: selectedID) else { seek(0); return }
         reportRadioEnd("skip")
-        load(entry)
+        load(entry, userInitiated: true)
     }
 
     private func reportRadioEnd(_ type: String) {
@@ -727,7 +785,7 @@ final class AudioPlayer: ObservableObject {
             } catch { /* Retry when the queue actually ends; a speculative request shows no alert. */ }
         }
     }
-    private func continueWithWave() {
+    private func continueWithWave(userInitiated: Bool) {
         guard canContinue, let origin = currentQueueID, let track = currentOriginal, let library = library else { pause(); return }
         prepareContinuation()
         let pending = continuationTask, generation = continuationID, account = library.accountID
@@ -755,7 +813,7 @@ final class AudioPlayer: ObservableObject {
                 }
                 guard !Task.isCancelled, self.continuationID == generation, self.currentQueueID == origin,
                       library.accountID == account, self.canContinue else { return }
-                self.playWave(ready.batch, station: ready.station, library: library)
+                self.playWave(ready.batch, station: ready.station, library: library, userInitiated: userInitiated)
             } catch {
                 if !Task.isCancelled, self.continuationID == generation {
                     self.loading = false; self.message = "Не удалось продолжить музыку: \(error.localizedDescription)"; self.pause()
@@ -857,7 +915,7 @@ final class AudioPlayer: ObservableObject {
         cancelWaveRequest(); transitionDirection = 1
         leaveRadio(); self.library = library
         order.start(records.map { .downloaded($0) }, at: record.track.id, selectedIndex: records.firstIndex { $0.id == record.id })
-        if let entry = order.current { load(entry) }
+        if let entry = order.current { load(entry, userInitiated: true) }
     }
     func enqueue(_ track: YandexTrack, next: Bool, library: LibraryModel) {
         self.library = library
@@ -866,7 +924,7 @@ final class AudioPlayer: ObservableObject {
     }
     func moveQueue(from offsets: IndexSet, to destination: Int) { order.moveUpcoming(from: offsets, to: destination); planNext(); saveSession() }
     func removeQueue(_ keys: Set<UUID>) { order.removeUpcoming(keys); planNext(); saveSession() }
-    func playQueueItem(_ item: QueueItem) { cancelWaveRequest(); transitionDirection = 1; reportRadioEnd("skip"); load(item) }
+    func playQueueItem(_ item: QueueItem) { cancelWaveRequest(); transitionDirection = 1; reportRadioEnd("skip"); load(item, userInitiated: true) }
     func previewTrack(_ item: QueueItem) -> YandexTrack {
         if case .downloaded(let record) = item.entry {
             let display = offline?.displayTrack(record) ?? record.track
@@ -899,8 +957,8 @@ final class AudioPlayer: ObservableObject {
             if reloadCurrent { needsQualityReload = !isReplacement && current?.audio.isFileURL == false }
             clearNext(); return
         }
-        if reloadCurrent, loading, let pending = pendingLoad { load(pending.item, resumeAt: pending.time) }
-        else if reloadCurrent, playing, !isReplacement, current?.audio.isFileURL == false { reloadVersion() }
+        if reloadCurrent, loading, let pending = pendingLoad { load(pending.item, resumeAt: pending.time, userInitiated: true) }
+        else if reloadCurrent, playing, !isReplacement, current?.audio.isFileURL == false { reloadVersion(userInitiated: true) }
         else { planNext() }
     }
     private func cancelWaveRequest() { waveRequestID = UUID(); startingWave = false }
@@ -925,7 +983,7 @@ final class AudioPlayer: ObservableObject {
             throw error
         }
     }
-    func reloadVersion() {
+    func reloadVersion(userInitiated: Bool = false) {
         guard var entry = currentEntry else { clearNext(); return }
         switch entry.entry {
         case .downloaded, .replacement:
@@ -933,9 +991,9 @@ final class AudioPlayer: ObservableObject {
         case .yandex: break
         }
         let time = position
-        load(entry, resumeAt: time)
+        load(entry, resumeAt: time, userInitiated: userInitiated)
     }
-    func versionChanged(for id: String) { if current?.id == id { reloadVersion() } else { planNext() } }
+    func versionChanged(for id: String) { if current?.id == id { reloadVersion(userInitiated: true) } else { planNext() } }
     func didDislike(_ trackID: String) {
         removeQueue(Set(order.upcoming.filter { $0.track.id == trackID }.map(\.id)))
         if current?.id == trackID { next() }
@@ -985,5 +1043,46 @@ final class AudioPlayer: ObservableObject {
             MPNowPlayingInfoPropertyExternalContentIdentifier: track.id]
         if let artwork = artwork { info[MPMediaItemPropertyArtwork] = artwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func observeTimeControl() {
+        timeControlObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observed, _ in
+            let status = observed.timeControlStatus.rawValue
+            let waiting = observed.reasonForWaitingToPlay?.rawValue ?? "none"
+            Task { @MainActor [weak self, weak observed] in
+                guard let self = self, let observed = observed, self.player === observed else { return }
+                self.recordPlaybackEvent("timeControl=\(status) waiting=\(waiting)")
+            }
+        }
+    }
+
+    func noteApplicationPhase(_ phase: String) {
+        recordPlaybackEvent("application=\(phase)")
+    }
+
+    private func tapDiagnostics() -> String {
+        guard let processor = currentEqualizer else { return "tap=none" }
+        let value = processor.audioMeterDiagnostics
+        return "tap blocks=\(value.processedBlocks) errors=\(value.sourceErrors) lastError=\(value.lastSourceError) prepare=\(value.prepareCount) unprepare=\(value.unprepareCount)"
+    }
+
+    private func recordPlaybackEvent(_ event: String) {
+        let time = String(format: "%.3f", ProcessInfo.processInfo.systemUptime)
+        let mediaTime = player.currentTime().seconds
+        let position = mediaTime.isFinite ? String(format: "%.3f", mediaTime) : "?"
+        playbackEvents.append("\(time) \(event) | control=\(player.timeControlStatus.rawValue) intended=\(playing) loading=\(loading) interrupted=\(interruption.isInterrupted) position=\(position) \(tapDiagnostics())")
+        if playbackEvents.count > 80 { playbackEvents.removeFirst(playbackEvents.count - 80) }
+    }
+
+    func playbackDiagnostics() -> String {
+        recordPlaybackEvent("report requested")
+        let session = AVAudioSession.sharedInstance()
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let outputs = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+        let lines = ["F_ckCensor \(version) · iOS \(UIDevice.current.systemVersion)",
+            "Audio events use system uptime in seconds; no account, track, URL or token is recorded.",
+            "category=\(session.category.rawValue) mode=\(session.mode.rawValue) output=\(outputs)",
+            "sampleRate=\(session.sampleRate) buffer=\(session.ioBufferDuration)"]
+        return (lines + playbackEvents).joined(separator: "\n")
     }
 }

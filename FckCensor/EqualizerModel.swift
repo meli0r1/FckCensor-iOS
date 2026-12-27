@@ -10,6 +10,14 @@ final class EqualizerModel: ObservableObject {
     private var boundDirectory: URL?
     private var hasBound = false
     private var saveTask: Task<Void, Never>?
+    private var tracksDirty = false
+    private var writeTask: Task<Void, Never>?
+    private struct TrackSave: Sendable {
+        let id = UUID()
+        let profiles: [String: EQTrackProfile]
+        var retryNeeded = false
+    }
+    private var pendingWrites: [URL: TrackSave] = [:]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -20,16 +28,20 @@ final class EqualizerModel: ObservableObject {
     }
     func bind(accountDirectory: URL?) {
         guard !hasBound || boundDirectory != accountDirectory else { return }
-        saveTask?.cancel(); saveTracksNow()
+        flush()
         boundDirectory = accountDirectory; hasBound = true
         let guest = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FckCensor", isDirectory: true)
         trackFile = (accountDirectory ?? guest).appendingPathComponent(accountDirectory == nil ? "equalizer-guest-tracks.json" : "equalizer-tracks.json")
         var next = settings; next.tracks = [:]
-        if let file = trackFile, let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode([String: EQTrackProfile].self, from: data) { next.tracks = saved }
+        tracksDirty = false
+        if let file = trackFile, let pending = pendingWrites[file] {
+            // A quick account switch may return before its queued write finishes.
+            next.tracks = pending.profiles; tracksDirty = pending.retryNeeded
+        } else if let file = trackFile, let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode([String: EQTrackProfile].self, from: data) { next.tracks = saved }
         settings = next.normalized()
     }
     func configuration(for trackID: String) -> EQProcessingConfiguration { settings.configuration(for: trackID) }
-    func flush() { saveTask?.cancel(); saveTracksNow() }
+    func flush() { saveTask?.cancel(); saveTask = nil; enqueueTrackSave() }
     func profile(for trackID: String) -> EQTrackProfile { settings.tracks[trackID] ?? EQTrackProfile() }
     func setGlobalEnabled(_ enabled: Bool) { var next = settings; next.globalEnabled = enabled; commit(next, global: true) }
     func setGlobalGain(_ gain: Double, at index: Int) {
@@ -64,19 +76,41 @@ final class EqualizerModel: ObservableObject {
         if global {
             if let data = try? JSONEncoder().encode(GlobalStorage(enabled: next.globalEnabled, gains: next.globalGains)) { defaults.set(data, forKey: "equalizer-global-v1") }
         } else {
+            tracksDirty = true
             saveTask?.cancel()
-            let file = trackFile, profiles = next.tracks
-            saveTask = Task {
+            saveTask = Task { [weak self] in
                 do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
-                guard !Task.isCancelled, let file = file else { return }; Self.write(profiles, to: file)
+                guard !Task.isCancelled, let self = self else { return }
+                self.saveTask = nil; self.enqueueTrackSave()
             }
         }
     }
-    private func saveTracksNow() { if let file = trackFile { Self.write(settings.tracks, to: file) } }
-    private static func write(_ profiles: [String: EQTrackProfile], to file: URL) {
+    private func enqueueTrackSave() {
+        guard tracksDirty, let file = trackFile else { return }
+        let snapshot = TrackSave(profiles: settings.tracks)
+        tracksDirty = false; pendingWrites[file] = snapshot
+        let previous = writeTask
+        // Never cancel an enqueued write. Immutable paths/snapshots and this
+        // dependency keep writes ordered even across account changes and flushes.
+        writeTask = Task.detached(priority: .utility) { [weak self] in
+            await previous?.value
+            let succeeded = Self.write(snapshot.profiles, to: file)
+            await self?.finishedTrackSave(snapshot.id, file: file, succeeded: succeeded)
+        }
+    }
+    private func finishedTrackSave(_ id: UUID, file: URL, succeeded: Bool) {
+        guard pendingWrites[file]?.id == id else { return }
+        if succeeded { pendingWrites.removeValue(forKey: file) }
+        else {
+            pendingWrites[file]?.retryNeeded = true
+            if trackFile == file { tracksDirty = true }
+        }
+    }
+    nonisolated private static func write(_ profiles: [String: EQTrackProfile], to file: URL) -> Bool {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(profiles).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        } catch { /* A settings write failure never stops audio. */ }
+            return true
+        } catch { return false /* A settings write failure never stops audio. */ }
     }
 }

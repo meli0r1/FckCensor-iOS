@@ -27,6 +27,8 @@ typedef struct {
     _Atomic uint32_t words[PARAM_WORDS];
     _Atomic uint32_t meterVersion, meterWords[3];
     _Atomic uint32_t meterProcessedBlocks, meterPeakEnergy, meterPeakBass;
+    _Atomic uint32_t sourceErrors, prepareCount, unprepareCount;
+    _Atomic int32_t lastSourceError;
     uint32_t seenVersion, count, controlRemaining, channels;
     double sampleRate, wet, targetWet, gain, targetGain, smoothing;
     bool nonInterleaved, supported;
@@ -122,10 +124,13 @@ void *FCKEQCreate(void) {
     atomic_init(&s->meterVersion, 0);
     atomic_init(&s->meterProcessedBlocks, 0);
     atomic_init(&s->meterPeakEnergy, 0); atomic_init(&s->meterPeakBass, 0);
+    atomic_init(&s->sourceErrors, 0); atomic_init(&s->lastSourceError, 0);
+    atomic_init(&s->prepareCount, 0); atomic_init(&s->unprepareCount, 0);
     for (uint32_t i = 0; i < 3; i++) atomic_init(&s->meterWords[i], 0);
     for (uint32_t i = 0; i < PARAM_WORDS; i++) atomic_init(&s->words[i], 0);
     /* A platform unable to provide lock-free 32-bit atomics cannot safely render. */
-    if (!atomic_is_lock_free(&s->version) || !atomic_is_lock_free(&s->words[0])) { free(s); return NULL; }
+    if (!atomic_is_lock_free(&s->version) || !atomic_is_lock_free(&s->words[0])
+        || !atomic_is_lock_free(&s->lastSourceError)) { free(s); return NULL; }
     s->seenVersion = UINT32_MAX;
     FCKEQPrepare(s, 48000); return s;
 }
@@ -182,7 +187,21 @@ FCKAudioMeterDiagnostics FCKEQReadAudioMeterDiagnostics(void *state) {
     result.processedBlocks = atomic_load_explicit(&s->meterProcessedBlocks, memory_order_acquire);
     result.peakEnergy = scalar(atomic_load_explicit(&s->meterPeakEnergy, memory_order_relaxed));
     result.peakBass = scalar(atomic_load_explicit(&s->meterPeakBass, memory_order_relaxed));
+    result.sourceErrors = atomic_load_explicit(&s->sourceErrors, memory_order_acquire);
+    result.lastSourceError = atomic_load_explicit(&s->lastSourceError, memory_order_relaxed);
+    result.prepareCount = atomic_load_explicit(&s->prepareCount, memory_order_acquire);
+    result.unprepareCount = atomic_load_explicit(&s->unprepareCount, memory_order_acquire);
     return result;
+}
+void FCKEQRecordSourceError(void *state, int32_t status) {
+    EQState *s = state; if (!s || status == 0) return;
+    atomic_store_explicit(&s->lastSourceError, status, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->sourceErrors, 1, memory_order_release);
+}
+void FCKEQUnprepare(void *state) {
+    EQState *s = state; if (!s) return;
+    FCKEQReset(s);
+    atomic_fetch_add_explicit(&s->unprepareCount, 1, memory_order_release);
 }
 static void meterFrame(EQState *s, float * const *buffers, uint32_t channels, uint32_t stride, uint32_t frame) {
     double power = 0, bassPower = 0;
@@ -362,6 +381,7 @@ void FCKEQSetPCMFormat(void *state, double sampleRate, uint32_t channels, bool n
     s->channels = channels; s->nonInterleaved = nonInterleaved;
     s->supported = supported && channels >= 1 && channels <= FCKEQ_MAX_CHANNELS;
     atomic_store_explicit(&s->formatStatus, s->supported ? 1 : 2, memory_order_release);
+    atomic_fetch_add_explicit(&s->prepareCount, 1, memory_order_release);
 }
 void FCKEQProcessAudioBufferList(void *state, void *bufferList, uint32_t frames) {
 #if defined(__APPLE__)

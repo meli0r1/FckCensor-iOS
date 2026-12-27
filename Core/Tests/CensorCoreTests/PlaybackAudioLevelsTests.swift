@@ -141,6 +141,41 @@ final class PlaybackAudioLevelsTests: XCTestCase {
         XCTAssertEqual(reset.peakBass, rendered.peakBass)
     }
 
+    func testSourceFailuresAndTapReprepareRemainObservableWithoutChangingPCM() throws {
+        let meter = try Meter()
+        let initial = FCKEQReadAudioMeterDiagnostics(meter.state)
+        XCTAssertEqual(initial.sourceErrors, 0)
+        XCTAssertEqual(initial.lastSourceError, 0)
+        XCTAssertEqual(initial.prepareCount, 0, "Default DSP initialization is not a tap prepare callback")
+        XCTAssertEqual(initial.unprepareCount, 0)
+
+        FCKEQSetPCMFormat(meter.state, 48_000, 1, false, true)
+        let samples = sine(frames: 4_096)
+        XCTAssertEqual(meter.render(samples), samples)
+        FCKEQRecordSourceError(meter.state, -50)
+        FCKEQRecordSourceError(meter.state, 0)
+        FCKEQUnprepare(meter.state)
+        FCKEQReset(meter.state)
+        XCTAssertEqual(meter.levels.energy, 0)
+
+        let unprepared = FCKEQReadAudioMeterDiagnostics(meter.state)
+        XCTAssertEqual(unprepared.sourceErrors, 1)
+        XCTAssertEqual(unprepared.lastSourceError, -50)
+        XCTAssertEqual(unprepared.prepareCount, 1)
+        XCTAssertEqual(unprepared.unprepareCount, 1)
+        XCTAssertEqual(unprepared.processedBlocks, 1)
+        XCTAssertGreaterThan(unprepared.peakEnergy, 0)
+
+        FCKEQSetPCMFormat(meter.state, 44_100, 1, false, true)
+        XCTAssertEqual(meter.render(samples), samples)
+        let recovered = FCKEQReadAudioMeterDiagnostics(meter.state)
+        XCTAssertEqual(recovered.prepareCount, 2)
+        XCTAssertEqual(recovered.unprepareCount, 1)
+        XCTAssertEqual(recovered.sourceErrors, 1)
+        XCTAssertEqual(recovered.lastSourceError, -50, "A recovered source must not erase the earlier failure")
+        XCTAssertEqual(recovered.processedBlocks, 2)
+    }
+
     func testPublicAnimationSnapshotSanitizesInvalidOrOutOfRangeValues() {
         let values = PlaybackAudioLevels(energy: .infinity, bass: -1, beat: 5, sequence: 42)
         XCTAssertEqual(values.energy, 0)

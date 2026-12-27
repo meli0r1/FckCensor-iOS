@@ -62,10 +62,11 @@ struct MainView: View {
         }
         .onReceive(timer) { _ in if scenePhase == .active { Task { await library.refresh(force: false); if library.connected { await library.sync(force: false) } } } }
         .onChange(of: scenePhase) { phase in
+            player.noteApplicationPhase(phase == .active ? "active" : phase == .background ? "background" : "inactive")
             BackgroundDownloads.shared.setForeground(phase == .active)
             if phase == .active { offline.bind(library, preferences: preferences) }
             if phase == .active { Task { await library.refresh(force: false); if library.connected { await library.sync(force: false) } } }
-            else { player.saveSession(); equalizer.flush() }
+            else if phase == .background { player.saveSession(); equalizer.flush() }
         }
         .onChange(of: library.connected) { connected in if connected { Task { await wave.loadStations() } } }
         .onChange(of: tab) { selected in
