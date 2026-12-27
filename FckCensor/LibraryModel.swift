@@ -8,6 +8,7 @@ final class LibraryModel: ObservableObject {
     @Published var favorites: Set<String> = []
     @Published var loading = false
     @Published var syncing = false
+    @Published private(set) var playlistsLoading = false
     @Published var message: String?
     @Published var connected = TokenStore.read() != nil
     @Published var updated: Date?
@@ -23,6 +24,10 @@ final class LibraryModel: ObservableObject {
     private let directory: URL
     private var accountGeneration = UUID()
     private var lastSync = Date.distantPast
+    private var lastPlaylistSync = Date.distantPast
+    private let catalogRefresh = RefreshOperation()
+    private let accountRefresh = RefreshOperation()
+    private let playlistRefresh = RefreshOperation()
     var userDirectory: URL? {
         guard let id = accountID, !id.isEmpty, id.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
         let folder = directory.appendingPathComponent("users", isDirectory: true).appendingPathComponent(id, isDirectory: true)
@@ -52,23 +57,24 @@ final class LibraryModel: ObservableObject {
         byID = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
     }
     func refresh(force: Bool = true) async {
-        guard !loading else { return }
-        if !force, let updated = updated, Date().timeIntervalSince(updated) < 600 { return }
-        loading = true
-        defer { loading = false }
-        do {
-            var request = URLRequest(url: CatalogParser.source, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 40)
-            request.setValue("F_ckCensor-iOS", forHTTPHeaderField: "User-Agent")
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw CatalogError.malformed }
-            let tracks = try await Task.detached(priority: .userInitiated) { try CatalogParser.parse(data) }.value
-            try data.write(to: directory.appendingPathComponent("catalog.json"), options: .atomic)
-            setCatalog(tracks)
-            updated = Date()
-            catalogNotice = nil
-        } catch {
-            catalogNotice = "База не обновилась: \(error.localizedDescription) Сохранённая база доступна."
-            if force { message = catalogNotice }
+        if !force, !catalogRefresh.isRunning, let updated = updated, Date().timeIntervalSince(updated) < 600 { return }
+        await catalogRefresh.run { [weak self] in
+            guard let self = self else { return }
+            self.loading = true
+            defer { self.loading = false }
+            do {
+                let result = try await CatalogUpdate.fetch()
+                try Task.checkCancellation()
+                self.setCatalog(result.tracks)
+                self.updated = Date()
+                self.catalogNotice = nil
+                do { try result.data.write(to: self.directory.appendingPathComponent("catalog.json"), options: .atomic) }
+                catch { self.catalogNotice = "База обновлена, но не удалось сохранить копию: \(error.localizedDescription)" }
+            } catch {
+                guard !Task.isCancelled, !RefreshCancellation.isCancelled(error) else { return }
+                let fallback = self.catalog.isEmpty ? "Повтори обновление позже." : "Сохранённая база доступна."
+                self.catalogNotice = "Не удалось обновить базу замен: \(error.localizedDescription) \(fallback)"
+            }
         }
     }
     func toggleFavorite(_ id: String) {
@@ -104,15 +110,36 @@ final class LibraryModel: ObservableObject {
     private func saveLikes() {
         if let file = userFile("likes.json"), let data = try? JSONEncoder().encode(liked) { try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
     }
-    func loadPlaylists() async {
-        guard let uid = accountID else { return }
+    func loadPlaylists(force: Bool = true) async {
+        guard connected, let uid = accountID, let token = TokenStore.read() else { return }
+        if !force, !playlistRefresh.isRunning, Date().timeIntervalSince(lastPlaylistSync) < 60 { return }
         let generation = accountGeneration
-        do {
-            let found = try await AccountAPI.playlists(uid: uid)
-            guard generation == accountGeneration, uid == accountID else { return }
-            playlists = found; playlistNotice = nil
-            if let file = userFile("playlists.json") { try? JSONEncoder().encode(found).write(to: file, options: .atomic) }
-        } catch { if generation == accountGeneration { playlistNotice = "Плейлисты: \(error.localizedDescription)" } }
+        await playlistRefresh.run(key: generation.uuidString + ":" + uid) { [weak self] in
+            guard let self = self, generation == self.accountGeneration, uid == self.accountID else { return }
+            self.playlistsLoading = true
+            defer { if generation == self.accountGeneration, uid == self.accountID { self.playlistsLoading = false } }
+            do {
+                // Every actual fetch revalidates the server response; force also
+                // bypasses the automatic refresh interval in the guard above.
+                let snapshot = try await AccountAPI.playlistSnapshot(uid: uid, force: true, token: token)
+                try Task.checkCancellation()
+                guard generation == self.accountGeneration, uid == self.accountID else { return }
+                self.playlists = snapshot.merged(with: self.playlists, owner: uid)
+                self.playlistNotice = snapshot.notice
+                if snapshot.own != nil && snapshot.liked != nil { self.lastPlaylistSync = Date() }
+                else { self.lastPlaylistSync = .distantPast }
+                if let file = self.userFile("playlists.json") {
+                    do { try JSONEncoder().encode(self.playlists).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
+                    catch {
+                        let notice = "Плейлисты обновлены, но не удалось сохранить копию: \(error.localizedDescription)"
+                        self.playlistNotice = [snapshot.notice, notice].compactMap { $0 }.joined(separator: "\n")
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, !RefreshCancellation.isCancelled(error), generation == self.accountGeneration, uid == self.accountID else { return }
+                self.playlistNotice = "Не удалось обновить плейлисты: \(error.localizedDescription)"
+            }
+        }
     }
     // Remote feedback sends an explicit state. Repeated positive events must
     // never turn a successfully synchronized like back off.
@@ -141,35 +168,64 @@ final class LibraryModel: ObservableObject {
         } catch { if generation == accountGeneration { message = "Реакция не синхронизирована: \(error.localizedDescription)" }; return false }
     }
     func sync(token input: String? = nil, force: Bool = true) async {
-        guard !syncing, reactionBusy.isEmpty else { return }
-        if !force && Date().timeIntervalSince(lastSync) < 180 { return }
+        // A lightweight automatic playlist check must not occupy the track-sync
+        // operation: a manual pull can then force fresh likes while it runs.
+        if input == nil, !force, connected, accountID != nil, !accountRefresh.isRunning,
+           Date().timeIntervalSince(lastSync) < 180 {
+            await loadPlaylists(force: false)
+            return
+        }
+        let generation = accountGeneration
+        await accountRefresh.run(key: generation.uuidString) { [weak self] in
+            guard let self = self, generation == self.accountGeneration else { return }
+            await self.performSync(token: input, force: force, generation: generation)
+        }
+    }
+    private func performSync(token input: String?, force: Bool, generation: UUID) async {
+        guard reactionBusy.isEmpty else { await loadPlaylists(force: force); return }
         let token = (input ?? TokenStore.read() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { message = "Введите токен Яндекс Музыки."; return }
         syncing = true
-        let generation = accountGeneration
-        defer { syncing = false }
+        defer { if generation == accountGeneration { syncing = false } }
+        if input == nil, connected, accountID != nil {
+            // Playlists have their own request and refresh interval. A failed or
+            // slow liked-track lookup must not prevent a new playlist appearing.
+            async let freshPlaylists: Void = loadPlaylists(force: force)
+            _ = await syncTracks(token: token, force: force, generation: generation)
+            await freshPlaylists
+        } else if await syncTracks(token: token, force: force, generation: generation) {
+            await loadPlaylists(force: force)
+        }
+    }
+    private func syncTracks(token: String, force: Bool, generation: UUID) async -> Bool {
         do {
             let account = try await YandexLibrary.load(token: token)
-            guard generation == accountGeneration else { return }
+            try Task.checkCancellation()
+            guard generation == accountGeneration else { return false }
             try TokenStore.save(token)
             connected = true
             let changed = accountID != account.uid
             accountID = account.uid; UserDefaults.standard.set(account.uid, forKey: "yandexAccountID")
-            if changed { loadUserSettings() }
+            if changed { loadUserSettings(); playlistNotice = nil; lastPlaylistSync = .distantPast }
             liked = account.tracks; saveLikes(); lastSync = Date()
-            await loadPlaylists()
-            if let found = try? await AccountAPI.dislikes(uid: account.uid), generation == accountGeneration {
+            if let found = try? await AccountAPI.dislikes(uid: account.uid), generation == accountGeneration, account.uid == accountID, !Task.isCancelled {
                 disliked = found
                 if let file = userFile("dislikes.json") { try? JSONEncoder().encode(Array(found)).write(to: file, options: .atomic) }
             }
-        } catch { if force && generation == accountGeneration { message = error.localizedDescription } }
+            return generation == accountGeneration && !Task.isCancelled
+        } catch {
+            if force, generation == accountGeneration, !Task.isCancelled, !RefreshCancellation.isCancelled(error) { message = error.localizedDescription }
+            return false
+        }
     }
     func disconnect() {
         accountGeneration = UUID()
+        accountRefresh.cancel(); playlistRefresh.cancel()
+        syncing = false; playlistsLoading = false; lastSync = .distantPast; lastPlaylistSync = .distantPast
         TokenStore.delete()
         connected = false
         accountID = nil; UserDefaults.standard.removeObject(forKey: "yandexAccountID")
-        liked = []; playlists = []; disliked = []; versions = [:]; recentSearches = []; playlistNotice = nil
+        liked = []; playlists = []; disliked = []; versions = [:]; recentSearches = []; playlistNotice = nil; message = nil
         try? FileManager.default.removeItem(at: directory.appendingPathComponent("likes.json"))
     }
 }

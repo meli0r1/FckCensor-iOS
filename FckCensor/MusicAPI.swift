@@ -13,12 +13,21 @@ enum MusicAPI {
         configuration.httpCookieStorage = nil
         return URLSession(configuration: configuration)
     }()
-    static func data(_ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil, form: [URLQueryItem]? = nil, token suppliedToken: String? = nil) async throws -> Data {
+    static func data(_ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil, form: [URLQueryItem]? = nil, token suppliedToken: String? = nil, force: Bool = false) async throws -> Data {
         guard let token = suppliedToken ?? TokenStore.read() else { throw YandexError.unauthorized }
-        let request = try MusicRequest.request(path: path, token: token, query: query, body: body, form: form)
+        var request = try MusicRequest.request(path: path, token: token, query: query, body: body, form: form)
+        if force {
+            request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            request.setValue("no-cache", forHTTPHeaderField: "Pragma")
+        }
         let result: (Data, URLResponse)
         do { result = try await session.data(for: request) }
-        catch { try Task.checkCancellation(); throw PlaybackFailure.network(error, stage: "Яндекс Музыка", url: request.url!) }
+        catch {
+            try Task.checkCancellation()
+            if RefreshCancellation.isCancelled(error) { throw CancellationError() }
+            throw PlaybackFailure.network(error, stage: "Яндекс Музыка", url: request.url!)
+        }
         let status = (result.1 as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 { throw YandexError.unauthorized }
         guard status == 200 else { throw YandexError.response(status) }

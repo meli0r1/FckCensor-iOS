@@ -13,9 +13,9 @@
 
 Музыкальный плеер на SwiftUI с твоей коллекцией Яндекс Музыки, персональной волной и автоматическим выбором версий треков без цензуры. Находи музыку, открывай альбомы любимых артистов и слушай всё в одном приложении.
 
-Это самостоятельная iPhone-версия проекта [F_ckCensor](https://github.com/S4YN3X/F_ckCensor). Текущая версия исходников — **0.7.1**. История изменений и подробности реализации доступны в [CHANGELOG.md](CHANGELOG.md).
+Это самостоятельная iPhone-версия проекта [F_ckCensor](https://github.com/S4YN3X/F_ckCensor). Текущая версия исходников — **0.7.2**. История изменений и подробности реализации доступны в [CHANGELOG.md](CHANGELOG.md).
 
-[**Скачать IPA 0.7.1**](https://github.com/meli0r1/FckCensor-iOS/releases/download/v0.7.1/FckCensor-unsigned.ipa) · [Описание релиза](https://github.com/meli0r1/FckCensor-iOS/releases/tag/v0.7.1)
+[**Скачать IPA 0.7.2**](https://github.com/meli0r1/FckCensor-iOS/releases/download/v0.7.2/FckCensor-unsigned.ipa) · [Описание релиза](https://github.com/meli0r1/FckCensor-iOS/releases/tag/v0.7.2)
 
 ## Что умеет плеер
 
@@ -33,7 +33,7 @@
 | **Мелочи для комфорта** | Обложка и управление на экране блокировки, таймер сна, выбор качества и тактильный отклик. |
 | **Эквалайзер** | Общие шесть полос — 60, 250, 1 000, 5 000, 10 000 и 12 000 Гц — и индивидуальный параметрический профиль песни с графиком, фильтрами и динамическим ослаблением. |
 
-База замен обновляется при активном использовании приложения и возвращении в него. Если нужной версии ещё нет, можно предложить замену через форму в меню песни.
+Потяни главный экран для обновления аккаунта, плейлистов, сценариев и базы замен. Плейлисты также проверяются при открытии коллекции. База замен обновляется при активном использовании приложения и возвращении в него. Если нужной версии ещё нет, можно предложить замену через форму в меню песни.
 
 ## Установка на iPhone
 
@@ -41,8 +41,8 @@
 
 ### Скачать готовый IPA
 
-1. Открой [релиз 0.7.1](https://github.com/meli0r1/FckCensor-iOS/releases/tag/v0.7.1).
-2. В разделе **Assets** скачай **FckCensor-unsigned.ipa**. Можно воспользоваться [прямой ссылкой](https://github.com/meli0r1/FckCensor-iOS/releases/download/v0.7.1/FckCensor-unsigned.ipa); вход в GitHub не требуется.
+1. Открой [релиз 0.7.2](https://github.com/meli0r1/FckCensor-iOS/releases/tag/v0.7.2).
+2. В разделе **Assets** скачай **FckCensor-unsigned.ipa**. Можно воспользоваться [прямой ссылкой](https://github.com/meli0r1/FckCensor-iOS/releases/download/v0.7.2/FckCensor-unsigned.ipa); вход в GitHub не требуется.
 3. Подпиши и установи IPA через [Sideloadly](https://sideloadly.io/) со своим Apple ID.
 
 Свежую сборку из исходников также можно получить в [Actions → iOS build](https://github.com/meli0r1/FckCensor-iOS/actions/workflows/ios.yml). Владелец репозитория может запустить её вручную кнопкой **Run workflow**. В успешном запуске открой **Artifacts → FckCensor-iPhone**: в архиве находятся IPA и журналы сборки. Для скачивания артефакта нужен вход в GitHub.

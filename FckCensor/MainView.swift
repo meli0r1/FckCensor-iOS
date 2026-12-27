@@ -68,6 +68,9 @@ struct MainView: View {
             else { player.saveSession(); equalizer.flush() }
         }
         .onChange(of: library.connected) { connected in if connected { Task { await wave.loadStations() } } }
+        .onChange(of: tab) { selected in
+            if selected == 1, library.connected { Task { await library.loadPlaylists(force: true) } }
+        }
         .onChange(of: library.accountID) { _ in query = ""; results = []; artists = []; searchError = nil; equalizer.bind(accountDirectory: library.userDirectory); offline.bind(library, preferences: preferences); player.bind(library: library, offline: offline, preferences: preferences, equalizer: equalizer) }
         .onChange(of: preferences.effectiveStreaming) { _ in player.qualityChanged() }
         .onChange(of: library.updated) { _ in updateCatalogSearch() }
@@ -94,11 +97,7 @@ struct MainView: View {
                     }
                 }
                 .refreshable {
-                    await library.refresh()
-                    if library.connected {
-                        if tab == 0 { await wave.loadStations() }
-                        else if tab == 1 { await library.sync() }
-                    }
+                    await refreshVisibleContent()
                 }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -111,6 +110,19 @@ struct MainView: View {
                 }.padding(.top, 10).padding(.bottom, 4).background(.ultraThinMaterial)
             }
         }
+    }
+    private func refreshVisibleContent() async {
+        let refreshStations = tab == 0 && library.connected
+        async let catalog: Void = library.refresh(force: true)
+        async let account: Void = refreshAccount()
+        async let stations: Void = refreshWaveStations(ifNeeded: refreshStations)
+        _ = await (catalog, account, stations)
+    }
+    private func refreshAccount() async {
+        if library.connected { await library.sync(force: true) }
+    }
+    private func refreshWaveStations(ifNeeded: Bool) async {
+        if ifNeeded { await wave.loadStations() }
     }
     private func setPlayerExpanded(_ expanded: Bool) {
         guard showPlayer != expanded else { return }
@@ -132,6 +144,9 @@ struct MainView: View {
                     if player.waveTitle == wave.selected.title && player.current != nil { player.toggle() }
                     else { Task { await wave.start(player: player, library: library) } }
                 }, settings: { showWaveSettings = true })
+            if let notice = library.catalogNotice {
+                Label(notice, systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary)
+            }
             if !library.connected { connectCard }
             else {
                 sectionTitle("Под настроение")
@@ -184,6 +199,7 @@ struct MainView: View {
                     NavigationLink { DownloadsScreen() } label: { Label("Загрузки", systemImage: "arrow.down.circle.fill").frame(maxWidth: .infinity) }
                     NavigationLink { HistoryScreen() } label: { Label("История", systemImage: "clock").frame(maxWidth: .infinity) }
                 }.buttonStyle(.bordered)
+                if library.playlistsLoading { ProgressView("Обновляем плейлисты…").font(.footnote) }
                 if !library.playlists.isEmpty {
                     sectionTitle("Твои плейлисты")
                     ScrollView(.horizontal, showsIndicators: false) {

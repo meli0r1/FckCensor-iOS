@@ -84,7 +84,11 @@ final class WaveModel: ObservableObject {
                 mood = settings.mood; diversity = settings.diversity; language = settings.language
             }
             notice = nil
-        } catch { notice = "Не удалось загрузить сценарии: \(error.localizedDescription)" }
+        } catch {
+            if !Task.isCancelled, !RefreshCancellation.isCancelled(error) {
+                notice = "Не удалось загрузить сценарии: \(error.localizedDescription)"
+            }
+        }
     }
     func changedSettings() { settingsChanged = true }
 
